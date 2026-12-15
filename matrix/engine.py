@@ -11055,7 +11055,12 @@ class Network:
         if mid is None:
             return None
         if method == "initialize":
-            return ok({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+            # 旧版 HTTP+SSE 客户端可能只支持 2024-11-05，必须能协商到该版本才能继续 tools/list。
+            supported = ("2025-06-18", "2025-03-26", "2024-11-05")
+            params = msg.get("params")
+            requested = params.get("protocolVersion") if isinstance(params, dict) else None
+            version = requested if requested in supported else supported[0]
+            return ok({"protocolVersion": version, "capabilities": {"tools": {}},
                        "serverInfo": {"name": "matrix", "version": "1"}})
         if method == "ping":
             return ok({})

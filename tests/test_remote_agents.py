@@ -239,6 +239,24 @@ def test_platform_probe_without_a_session_lists_tools_but_cannot_call(env: Env):
     assert not a.remote["mcp_at"]  # 试连不算完整接入
 
 
+@pytest.mark.parametrize(("params", "expected"), [
+    ({"protocolVersion": "2024-11-05"}, "2024-11-05"),
+    ({"protocolVersion": "2025-03-26"}, "2025-03-26"),
+    ({"protocolVersion": "2025-06-18"}, "2025-06-18"),
+    ({"protocolVersion": "2027-01-01"}, "2025-06-18"),
+    ({}, "2025-06-18"),
+])
+def test_remote_initialize_negotiates_supported_versions(env: Env, params: dict, expected: str):
+    maya, = users(env.net, "maya@x.io")
+    agent = env.net.add_remote_agent("demo", "expense", API_KEY, actor=maya)
+    key = env.connect_mcp(agent.id, maya)
+    response = env.client.post("/mcp/remote", headers={"Authorization": f"Bearer {key}"}, json={
+        "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params,
+    })
+    assert response.status_code == 200
+    assert response.json()["result"]["protocolVersion"] == expected
+
+
 class _SseClient:
     """旧版 MCP 传输的客户端：后台线程读 SSE 流，事件按到达顺序进队列。"""
 
@@ -319,14 +337,23 @@ def test_legacy_sse_transport_follows_the_same_rules(env: Env):
         clients.append(c)
         ev, url = c.next()
         assert ev == "endpoint" and url.startswith("/mcp/remote/messages?session_id=")
-        assert c.post(url, {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+        assert c.post(url, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "legacy-client", "version": "1"},
+        }},
                       {"Authorization": f"Bearer {key}"}).status_code == 202
         ev, data = c.next()
-        assert ev == "message" and json.loads(data)["result"]["serverInfo"]["name"] == "matrix"
+        assert ev == "message"
+        initialized = json.loads(data)
+        assert initialized["id"] == 1
+        assert initialized["result"]["serverInfo"]["name"] == "matrix"
+        assert initialized["result"]["protocolVersion"] == "2024-11-05"
         assert c.post(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202  # 没带密钥：沿用开流的
         assert c.post(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).status_code == 202
         ev, data = c.next()  # 通知没有响应，下一条就是 tools/list 的
-        assert {"list_members", "delegate"} <= {x["name"] for x in json.loads(data)["result"]["tools"]}
+        listed = json.loads(data)
+        assert ev == "message" and listed["id"] == 2
+        assert {"list_members", "delegate"} <= {x["name"] for x in listed["result"]["tools"]}
         call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_members", "arguments": {}}}
         c.post(url, call)
         assert json.loads(c.next()[1])["error"]["code"] == -32600  # 不在任何一轮里
