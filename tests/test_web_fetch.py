@@ -33,6 +33,10 @@ def resolver(table: dict[str, list[str]]):
 
 @pytest.fixture
 def no_proxy(monkeypatch: pytest.MonkeyPatch):
+    # Windows 清空环境后仍会读取系统代理。只使用用例显式设置的代理。
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
     for k in list(os.environ):
         if k.lower().endswith("_proxy"):
             monkeypatch.delenv(k)
