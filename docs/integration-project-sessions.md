@@ -92,7 +92,7 @@ curl -X PATCH $MATRIX/api/agents/agent-b5b043fe $AS_HOST $J -d '{
 }'
 ```
 
-- 只给要改的字段；可改 `name`、`description`、`capabilities`、`authority`、`chat_enabled`、`model_preset`、`timeout_s`、`max_delegations`。
+- 只给要改的字段；可改 `name`、`profile`（完整工作规则）、`description`、`capabilities`、`authority`、`chat_enabled`、`model_preset`、`timeout_s`、`max_delegations`。
 - Agent 不是项目专属的：改了以后，它在所有项目和私聊里都跟着变，下一轮回答就生效。
 - 不是它的所有者时返回 404（别人的 Agent 按不存在处理）。
 

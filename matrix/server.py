@@ -176,7 +176,16 @@ class ModelIn(BaseModel):
     reasoning_effort: str | None = Field(None, max_length=20)
 
 
+class AgentProfile(BaseModel):
+    instructions: str = Field("", max_length=16000)
+    soul: str = Field("", max_length=16000)
+    watches: str = Field("", max_length=2000)
+    does: str = Field("", max_length=2000)
+    reports: str = Field("", max_length=2000)
+
+
 class AgentIn(BaseModel):
+    profile: AgentProfile | None = None
     name: str = Field(min_length=2, max_length=80)
     description: str = Field(min_length=2, max_length=DESCRIPTION_LIMIT)
     capabilities: list[str] = Field(default_factory=list, max_length=10)
@@ -267,6 +276,7 @@ class ConnectorCallIn(BaseModel):
 
 
 class AgentPatch(BaseModel):
+    profile: AgentProfile | None = None
     name: str | None = Field(None, min_length=2, max_length=80)
     description: str | None = Field(None, min_length=2, max_length=DESCRIPTION_LIMIT)
     capabilities: list[str] | None = None
@@ -1021,6 +1031,53 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
     def create_agent(body: AgentIn, user: Me) -> dict:
         a = network.create_agent(**body.model_dump(), actor=user.id)
         return network.agent_view(a, user.id)
+
+    async def read_agent_package(request: Request):
+        import zipfile
+        import zlib
+        from . import agent_package
+
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf.extend(chunk)
+            if len(buf) > agent_package.LIMIT * 2:
+                raise HTTPException(413, "Agent 包过大")
+        try:
+            payload, files, manifest = await run_in_threadpool(
+                agent_package.unpack, bytes(buf), "json" in request.headers.get("content-type", ""))
+            draft = agent_package.definition(files, manifest["root"])
+            draft["profile"] = AgentProfile(**draft["profile"]).model_dump()
+            if not all(isinstance(draft[k], str) for k in ("name", "description")) or not (
+                isinstance(draft["capabilities"], list) and all(isinstance(v, str) for v in draft["capabilities"])
+            ):
+                raise ValueError
+            return payload, files, manifest, draft
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, zipfile.BadZipFile,
+                RuntimeError, EOFError, zlib.error) as exc:
+            raise HTTPException(400, "请检查路径、重复文件、ZIP 格式及顶层定义的 UTF-8 编码。最多 1000 个文件、20 MB。") from exc
+
+    @app.post("/api/agents/upload")
+    async def preview_agent(request: Request, user: Me) -> dict:
+        _, _, manifest, draft = await read_agent_package(request)
+        return {**draft, "manifest": manifest}
+
+    @app.post("/api/agents/import")
+    async def import_agent(request: Request, user: Me) -> dict:
+        payload, files, _, _ = await read_agent_package(request)
+        try:
+            body = AgentIn.model_validate(payload.get("agent"))
+        except ValueError as exc:
+            raise HTTPException(422, "请检查名称、描述、能力和工作规则的格式或长度") from exc
+        if body.device_runtime:
+            raise HTTPException(400, "文件导入仅支持云端 Agent，请选择云端运行")
+        a = await run_in_threadpool(network.create_agent, **body.model_dump(), actor=user.id, initial_files=files)
+        return network.agent_view(a, user.id)
+
+    @app.get("/api/agents/{agent_id}/export")
+    def export_agent(agent_id: str, user: Me) -> Response:
+        data = network.export_agent(agent_id, user.id)
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="matrix-agent.zip"', "Cache-Control": "no-store"})
 
     @app.patch("/api/agents/{agent_id}")
     def update_agent(agent_id: str, body: AgentPatch, user: Me) -> dict:

@@ -237,6 +237,7 @@ class AgentNode:
 
     def maintained_by(self, user_id: str | None) -> bool:
         return bool(user_id) and (user_id == self.owner_id or user_id in self.maintainers)
+    profile: dict[str, str] = field(default_factory=dict)
     active: int = 0                      # 运行中的会话/任务数（不持久化）
 
     @property
@@ -245,6 +246,7 @@ class AgentNode:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        d.pop("profile", None)  # 公开名片和事件不携带工作指令
         d["status"] = self.status
         return d
 
