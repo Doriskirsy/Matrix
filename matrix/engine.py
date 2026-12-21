@@ -538,16 +538,21 @@ class Network:
                      model_preset: str | None = None,
                      device_runtime: str | None = None, harness: str | None = None,
                      timeout_s: int | None = None, max_delegations: int | None = None,
-                     workspace: str | None = None, actor: str | None = None) -> AgentNode:
+                     workspace: str | None = None, actor: str | None = None,
+                     profile: dict[str, str] | None = None,
+                     initial_files: dict[str, bytes] | None = None) -> AgentNode:
         with self._lock:
             self._check_device_runtime(device_runtime, actor)
             self._check_harness(device_runtime or None, harness or None)
             self._check_workspace(device_runtime or None, harness or None, workspace or None)
+            timeout_s, max_delegations = _clean_limit(timeout_s), _clean_limit(max_delegations)
             a = self._new_agent(name, description, capabilities, authority, chat_enabled, model, "human", actor,
+                                initial_files=initial_files,
                                 model_preset=model_preset, device_runtime=device_runtime or None,
                                 harness=harness or None)
+            a.profile = profile or {}
             a.workspace = workspace or None
-            a.timeout_s, a.max_delegations = _clean_limit(timeout_s), _clean_limit(max_delegations)
+            a.timeout_s, a.max_delegations = timeout_s, max_delegations
             self.store.save()
         self.bus.emit("agent.updated", agent=a.to_dict())
         return a
@@ -555,7 +560,8 @@ class Network:
     def _new_agent(self, name: str, description: str, capabilities: list[str], authority: list[str],
                    chat_enabled: bool, model: dict[str, str] | None, created_by: str,
                    owner_id: str | None = None, model_preset: str | None = None,
-                   device_runtime: str | None = None, harness: str | None = None) -> AgentNode:
+                   device_runtime: str | None = None, harness: str | None = None,
+                   initial_files: dict[str, bytes] | None = None) -> AgentNode:
         """调用方持有锁。"""
         if self.store.agent_by_name(name):
             raise NetworkError(f"Agent 名称已存在：{name}")
@@ -564,6 +570,20 @@ class Network:
                       chat_enabled=chat_enabled, created_by=created_by, owner_id=owner_id,
                       device_runtime=device_runtime, harness=harness)
         self._set_model(a, model, model_preset)
+        if initial_files:
+            from .agent_package import install, save_source, snapshot_path
+            home = self.store.root / "agents" / a.id
+            try:
+                home.mkdir(parents=True, exist_ok=False)
+            except OSError as exc:
+                raise NetworkError("无法创建 Agent 私有目录") from exc
+            source = snapshot_path(self.store.root, a.id)
+            try:
+                install(home, initial_files)
+                save_source(source, initial_files)
+            except (OSError, ValueError) as exc:
+                shutil.rmtree(home, ignore_errors=True)
+                raise NetworkError("无法导入文件，请检查路径长度、重名和存储空间") from exc
         self.store.agents[a.id] = a
         u = self.store.users.get(owner_id or "")
         if u is not None and self.assistant_of(u.id) is None:  # 第一个 Agent 默认是助理
@@ -719,6 +739,20 @@ class Network:
         if known is not None and workspace not in {w.get("id") for w in known}:
             raise NetworkError(f"设备 {d.name} 的 dsh 里没有这个工作区（先在 dsh 里添加，连接器重连后再选）")
 
+    def export_agent(self, agent_id: str, actor: str) -> bytes:
+        from .agent_package import export_zip, snapshot_path
+        with self._lock:
+            a = self.owned_agent(agent_id, actor)
+            if a.owner_id != actor:
+                raise NetworkError("只有所有者可以导出 Agent")
+            meta = {"name": a.name, "description": a.description, "capabilities": list(a.capabilities)}
+            profile = dict(a.profile)
+            source = snapshot_path(self.store.root, a.id)
+        try:
+            return export_zip(source, meta, profile)
+        except (OSError, ValueError) as exc:
+            raise NetworkError("导出失败，请检查资料快照和包大小") from exc
+
     def delete_agent(self, agent_id: str, actor: str | None = None) -> None:
         with self._lock:
             a = self.owned_agent(agent_id, actor)
@@ -743,6 +777,8 @@ class Network:
                     d.status, d.decided_at = "discarded", time.time()
             self.store.default_assistants()  # 删掉的是助理：改用最早的另一个
             self.store.save()
+        from .agent_package import snapshot_path
+        snapshot_path(self.store.root, agent_id).unlink(missing_ok=True)
         shutil.rmtree(self.store.agent_dir(agent_id), ignore_errors=True)  # 私有目录随 Agent 删除
         self.vault.delete(self._remote_vault(agent_id))  # 外部平台的 API Key 随 Agent 删除
         self.bus.emit("agent.deleted", agent_id=agent_id)
@@ -10370,6 +10406,8 @@ class Network:
     def agent_view(self, a: AgentNode, actor: str | None) -> dict[str, Any]:
         d = a.to_dict()
         d["mine"] = self.can_edit_agent(a, actor)
+        if d["mine"]:
+            d["profile"] = dict(a.profile)
         d["owner_email"] = self._email(a.owner_id) if a.owner_id else None
         caps = self.capabilities(a)
         d["device_online"] = self.device_online(a)
@@ -12708,7 +12746,7 @@ def _unmount(rel: str) -> str:
     return rel.removeprefix(".matrix/")
 
 
-UPDATABLE_AGENT_FIELDS = ("name", "description", "capabilities", "authority", "chat_enabled")
+UPDATABLE_AGENT_FIELDS = ("profile", "name", "description", "capabilities", "authority", "chat_enabled")
 LIMIT_FIELDS = ("timeout_s", "max_delegations")
 
 
