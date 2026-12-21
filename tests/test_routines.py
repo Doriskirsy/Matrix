@@ -307,19 +307,20 @@ def test_missed_and_ended_are_saved_without_a_fire(tmp_path: Path):
     """只记了“错过”或停用、没有触发的那一分钟也落盘：重启后不再记一遍。"""
     from matrix.runtime import ScriptedRuntime
     net, h, alice, bob, asst = assistant_net(tmp_path)
-    ago = time.localtime(time.time() - 3 * 3600)  # 最近一次到点在 3 小时前：超过宽限（不随跑测试的时刻变）
+    now = time.time()
+    ago = time.localtime(now - 3 * 3600)  # 最近一次到点在 3 小时前：超过宽限（不随跑测试的时刻变）
     v = net.create_schedule(alice, "提醒", "看邮件", cron=f"{ago.tm_min} {ago.tm_hour} * * *", conversation="main")
     s = net.store.schedules[v["id"]]
-    s.last_due = MONDAY_9 - 86400
-    ended = net.create_schedule(alice, "到期", "看看", cron="0 10 * * *", end_at=time.time() + 60, conversation="main")
-    assert net.run_schedules(MONDAY_9 + 4 * 3600) == 0  # 超过宽限：记错过
-    net.run_schedules(time.time() + 120)  # 过了结束时间
+    s.last_due = now - 86400
+    ended = net.create_schedule(alice, "到期", "看看", cron="0 10 * * *", end_at=now + 60, conversation="main")
+    assert net.run_schedules(now) == 0  # 超过宽限：记错过
+    net.run_schedules(now + 120)  # 过了结束时间
     net2 = Network(ScriptedRuntime(h), net.store.root, seed=False)
     missed = [r.status for r in net2.store.routine_runs.values() if r.routine_id == s.id]
-    assert missed and set(missed) == {"missed"}  # 10 月那次，加上到现在为止最近的一次
+    assert missed and set(missed) == {"missed"}
     assert not net2.store.schedules[ended["id"]].enabled
-    net2.run_schedules(MONDAY_9 + 4 * 3600)
-    net2.run_schedules(time.time() + 120)
+    net2.run_schedules(now)
+    net2.run_schedules(now + 120)
     assert len([r for r in net2.store.routine_runs.values() if r.routine_id == s.id]) == len(missed)
 
 
