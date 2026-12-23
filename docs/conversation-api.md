@@ -286,6 +286,7 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 
 | 配置 | 对会话的影响 | 怎么设 | 什么时候生效 |
 |---|---|---|---|
+| 工作规则 `profile` | 角色原则、关注、行动与汇报，供模型参考 | `PATCH /api/agents/{agent_id}` | 它的下一轮 |
 | 设定 `description`、能力 `capabilities` | 它怎么说话、擅长什么（写进每一轮的提示词） | `PATCH /api/agents/{agent_id}` | 它的下一轮 |
 | 权限 `authority` | 它能做什么：委托、联网、执行命令、用连接器等 | 同上 | 它的下一轮 |
 | 模型 `model_preset` | 用哪个预置模型（`null` = 默认） | 同上；可选项见 `GET /api/models` | 它的下一轮 |

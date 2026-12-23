@@ -32,3 +32,14 @@
 权限词表：`web.research`（部署方配了抓取白名单 `fetch.json` 时，云侧用 `mcp__matrix_web__fetch` 替代 dsh 自带的 `web_fetch`，见 [security.md](security.md)）、`file.write`、`shell.exec`、`delegate`、`connector.use`（这一轮能用勾给它的连接器）。新增权限的同步点见 AGENTS.md「工作方式」。
 | Held（等确认的输出） | 用到别处资料、听众不全在来源场合里的群聊回复（`reply`）或委托交付（`delivery`）：`text`、`sources`、`audience`、`status`（pending / sent / granted / rewritten）。只有 Agent 的所有者看得到、能决定（`POST /api/held/<id>`），持久化，重启后保留（不变量 22） |
 | 来源标签 | `<data>/flow/<agent>.json`：私有目录里每个文件的 `venues` 与 `mixed`；`Seat` / `Task.session_sources` 是这个模型会话读过的来源场合（不变量 22，`matrix/flow.py`） |
+
+## 从文件创建 Agent
+
+在新建 Agent 中选择 ZIP 或文件夹，展开清单核对识别结果和排除项，补全名称、公开描述、权限后创建。[示例文件夹](../../examples/agent-profile/) 可直接选择。无必需文件，允许任意层次的普通资料，最多 1000 个文件、64 层，压缩前后分别不超过 20 MB。统一的外层文件夹视为包根。仅支持云端导入，设备端的私有目录在设备上。
+
+- 根目录 `SOUL.md` 和 `AGENTS.md` 分别预填角色、工作规范；名称默认取目录名，公开描述可从角色首行预填。定义文件用 UTF-8。
+- 可选 `agent.json` 支持 `name`、`description`（或 `purpose`）、`capabilities` 字符串数组、`soul`（SOUL.md 优先）、`watches`、`does`、`reports`。提交表单后的工作规则保存在 `profile`，编辑不会改写导入的源文件。包内权限、设备和凭据配置不生效。
+- `MEMORY.md`、`skills/*/SKILL.md`、`mcp.json`、`.mcp.json`、`requirements.txt`、`package.json` 在清单标记用途，和普通文件一起按相对路径写入私有目录。沿用私有目录挂载及可见性规则，尤其注意 `skills/` 在共享场合可用。不会自动执行脚本、安装依赖、注册外部服务或将记忆全文注入提示词。
+- 拒绝路径越界、大小写重名、加密 ZIP 和符号链接。排除常见敏感文件（如 .env、.ssh、.git、私钥文件），不能保证识别所有秘密，上传前请自行清理。
+
+创建时可在表单填写或修改初始 `MEMORY.md`，留空不创建。原始附带文件和初始记忆另存到 `agent-packages/<id>.zip`，删除 Agent 时一并删除。仅所有者可导出 ZIP。导出使用当前已保存的名称、描述、能力和工作规则，附上创建时的资料快照。没有快照时只导出定义。不会读取运行中的私有目录、复制授权或模型凭据。用户自行放进资料或 MCP 文件的秘密仍可能随包导出，分享前需检查。

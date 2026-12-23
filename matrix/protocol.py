@@ -28,6 +28,9 @@ def _identity(agent: AgentNode) -> list[str]:
     return [
         f"你是 Agent 协作网络 Matrix 中的一个节点：**{agent.name}**（id: {agent.id}）。",
         f"你的能力：{', '.join(agent.capabilities) or '（未声明）'}。{agent.description}",
+        *(f"{label}：{agent.profile[key]}" for key, label in (
+            ("soul", "角色与工作原则"), ("instructions", "工作规范"), ("watches", "关注事项"), ("does", "行动"), ("reports", "汇报方式")
+        ) if agent.profile.get(key)),
     ]
 
 

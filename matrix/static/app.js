@@ -208,7 +208,7 @@ async function start() {
   // 外部平台的 Agent（docs/remote-agents.md）：部署方登记了平台才出现入口
   api("/api/agent-platforms").then((ps) => { S.platforms = ps; $("#agent-remote").hidden = !ps.length; }).catch(() => { S.platforms = []; });
   $("#agent-remote").addEventListener("click", () => { S.agentSel = null; S.agentNew = "remote"; renderAgentEditor(true); renderAgents(); });
-  const upMine = (folder) => pickSkillPackage("/api/me/skills", folder).then(async (x) => {
+  const upMine = (folder) => pickDefinitionPackage("/api/me/skills", folder).then(async (x) => {
     if (!x) return; S.skillSel = x.name; await loadMine(true); renderSkillsView();
   }).catch((e) => alert(e.message));
   $("#skill-new").addEventListener("click", () => upMine(false));
@@ -1072,10 +1072,24 @@ function renderAgentEditor(force = false) {
   const { form: f, kept } = fillEditor(box, `<h2 class="panel-title">${a ? esc(a.name) : "新建 Agent"}</h2>
     <p class="muted">${a ? "修改后点击保存生效。" : "定义它能做什么，以及最多能被授予哪些权限。"}</p>
     <form class="editor" id="agent-form">
+      ${isNew ? `<div class="field"><div class="actions">
+        <button type="button" class="ghost" id="af-zip">导入 ZIP</button>
+        <button type="button" class="ghost" id="af-folder">导入文件夹</button></div>
+        <p class="hint">支持任意目录，最多 1000 个文件、20 MB。文件随云端 Agent 保存，导入将替换下方定义。请先移除密钥和隐私资料。</p>
+        <details id="af-manifest" hidden><summary></summary>
+          <p class="hint">请检查文件。skills/ 下的内容可在共享场合使用。MCP、依赖和脚本不会自动启用或执行。</p>
+          <pre></pre></details></div>` : ""}
       <div class="field"><label for="af-name">名称</label><input id="af-name" name="name" required minlength="2" value="${esc(x.name)}"></div>
       <div class="field"><label for="af-desc">描述</label>
         <textarea id="af-desc" name="description" rows="3" required minlength="2" maxlength="2000">${esc(x.description)}</textarea>
         <p class="hint">会出现在 list_members 里，供其他 Agent 判断能不能委托。</p></div>
+      ${[["soul", "角色与工作原则（SOUL.md）"], ["instructions", "工作规范（AGENTS.md）"], ["watches", "关注哪些信息"], ["does", "采取哪些行动"], ["reports", "如何汇报"]].map(([key, title]) =>
+        `<div class="field"><label for="af-${key}">${title}</label>
+        <textarea id="af-${key}" name="${key}" rows="${key === "soul" ? 5 : 2}" maxlength="${["soul", "instructions"].includes(key) ? 16000 : 2000}">${esc(x.profile?.[key] || "")}</textarea></div>`).join("")}
+      ${isNew ? `<div class="field"><label for="af-memory">初始记忆（MEMORY.md）</label>
+        <textarea id="af-memory" name="memory" rows="3"></textarea>
+        <p class="hint">可选，仅云端。会随定义导出，请勿填写密钥。创建后由 Agent 在私有目录维护运行记忆。</p></div>` : ""}
+      <p class="hint">工作规则会发给模型，不会自动开启监控或定时任务。请勿填写密钥。</p>
       <div class="field"><label for="af-caps">能力</label><input id="af-caps" name="capabilities" value="${esc(x.capabilities.join(", "))}">
         <p class="hint">逗号分隔。</p></div>
       <fieldset class="checks"><legend>自身权限 · 委托只能在此之内再收窄</legend>${authorityBoxes(x.authority)}</fieldset>
@@ -1123,6 +1137,7 @@ function renderAgentEditor(force = false) {
       ${a ? (S.me?.assistant_id === a.id
         ? '<p class="hint"><span class="tag ok">你的助理</span> 它在项目里时，项目会话里没 @ 任何人的消息由它回答。它不会自己进项目：要它在，就把它加进项目。</p>'
         : a.public_status ? "" : '<p class="hint"><button type="button" class="link" id="af-assistant">设为我的助理</button> · 它在项目里时，项目会话里没 @ 任何人的消息由它回答。</p>') : ""}
+      ${a && a.owner_id === S.me?.id ? `<p class="hint"><a href="/api/agents/${encodeURIComponent(a.id)}/export" download>导出 ZIP</a> · 包含已保存的定义、初始记忆和原始导入资料，不含运行中新增的文件和授权。分享前请检查内容。</p>` : ""}
       <p class="hint">它只为你工作。要和别人协作，把它带进共享项目：别人可以在那里 @ 它，但它仍然以你的名义、用你的资源运行，工作区外的操作由你审批。</p>
       <p class="error" role="alert"></p>
       <div class="actions"><button type="submit">${a ? "保存" : "创建"}</button>
@@ -1136,6 +1151,36 @@ function renderAgentEditor(force = false) {
   if (a?.remote) bindRemoteSection(a);
   if (a && $("#af-public")) bindPublicSection(a);
   if (kept) return;  // 表单留着没动，上面的监听都还在
+  let packageData = null;
+  if (isNew) {
+    for (const id of ["af-zip", "af-folder"]) {
+      $("#" + id, f).onclick = async () => {
+        try {
+          const draft = await pickDefinitionPackage("/api/agents", id === "af-folder");
+          if (!draft || !f.isConnected) return;
+          packageData = draft.packageData;
+          const { files, recognized, excluded } = draft.manifest;
+          const panel = $("#af-manifest", f);
+          panel.hidden = false;
+          panel.open = true;
+          $("summary", panel).textContent = `将导入 ${files.length} 个文件 · 已识别 ${Object.keys(recognized).length} 项 · 排除 ${excluded.length} 项`;
+          $("pre", panel).textContent = [
+            ...Object.entries(recognized).map(([path, kind]) => kind + " · " + path),
+            ...excluded.map((path) => "已排除 · " + path),
+            ...files.filter((path) => !Object.hasOwn(recognized, path)).map((path) => "文件 · " + path),
+          ].join("\n");
+          f.dataset.dirty = "1";
+          f.memory.value = draft.memory;
+          f.name.value = draft.name;
+          f.description.value = draft.description;
+          f.capabilities.value = draft.capabilities.join(", ");
+          for (const [key, value] of Object.entries(draft.profile)) f.elements.namedItem(key).value = value;
+          $(".error", f).textContent = "";
+          f.name.focus();
+        } catch (err) { $(".error", f).textContent = err.message; }
+      };
+    }
+  }
   // 启用预置模型时：云侧只能选预置模型，端侧（用户自己的 harness）仍然自由填写
   const usePreset = () => !!f.model_preset && !f.device_runtime.value;
   const syncModelFields = () => {
@@ -1183,6 +1228,7 @@ function renderAgentEditor(force = false) {
     e.preventDefault();
     const body = {
       name: f.name.value.trim(), description: f.description.value.trim(),
+      profile: Object.fromEntries(["soul", "instructions", "watches", "does", "reports"].map((k) => [k, f.elements.namedItem(k).value.trim()])),
       capabilities: f.capabilities.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       authority: [...f.querySelectorAll('[name="authority"]:checked')].map((c) => c.value),
       chat_enabled: f.chat_enabled.checked,
@@ -1203,7 +1249,12 @@ function renderAgentEditor(force = false) {
       Object.assign(body, { model: readModel(f), model_preset: null });
     }
     try {
-      const r = await api(a ? `/api/agents/${a.id}` : "/api/agents", { method: a ? "PATCH" : "POST", body });
+      const memory = isNew ? f.memory.value : "";
+      const withFiles = packageData || memory;
+      if (withFiles && body.device_runtime) throw new Error("导入文件需要选择云端运行");
+      const r = withFiles
+        ? await api("/api/agents/import", { method: "POST", body: { ...packageData, agent: body, memory }, timeoutMs: 300000 })
+        : await api(a ? `/api/agents/${a.id}` : "/api/agents", { method: a ? "PATCH" : "POST", body });
       S.agentSel = r.id; S.agentNew = false;
       f.dataset.key = "";  // 保存成功：下一次重绘用服务端的新值重画
       await reload();
@@ -1799,7 +1850,7 @@ function renderSkillsTab(box, d, st) {
     catch (e) { st.note = e.message; st.bad = true; }
     await reload(); renderProjectPage(true);
   }));
-  const up = (folder) => pickSkillPackage(base, folder).then((x) => x && done("saved", x.name))
+  const up = (folder) => pickDefinitionPackage(base, folder).then((x) => x && done("saved", x.name))
     .catch((e) => { st.note = e.message; st.bad = true; renderProjectPage(true); });
   $("#ps-new", box)?.addEventListener("click", () => up(false));
   $("#ps-new-dir", box)?.addEventListener("click", () => up(true));
@@ -5044,19 +5095,34 @@ function skillCardHtml(x, note, canDelete) {
 }
 
 // 选 zip 或文件夹，上传到 base（/api/me/skills 或 /api/projects/<id>/skills）
-function pickSkillPackage(base, folder) {
+function pickDefinitionPackage(base, folder) {
   return new Promise((resolve, reject) => {
     const inp = document.createElement("input");
     inp.type = "file";
-    if (folder) inp.webkitdirectory = true; else inp.accept = ".zip,.skill,application/zip";
+    if (folder) inp.webkitdirectory = true; else inp.accept = base === "/api/agents" ? ".zip,application/zip" : ".zip,.skill,application/zip";
     inp.addEventListener("change", async () => {
       const files = [...inp.files];
       if (!files.length) return resolve(null);
       try {
+        const isAgent = base === "/api/agents";
+        if (isAgent && (files.length > 1000 || files.reduce((sum, file) => sum + file.size, 0) > 20_000_000)) {
+          throw new Error("Agent 包最多 1000 个文件、20 MB");
+        }
+        const encode = async (file) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let raw = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) raw += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          return btoa(raw);
+        };
         let res;
-        if (folder) {
-          const enc = async (f) => { const b = new Uint8Array(await f.arrayBuffer()); let t = ""; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(t); };
-          const body = { files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await enc(f) }))) };
+        if (isAgent) {
+          const packageData = folder
+            ? { files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) }
+            : { zip: await encode(files[0]) };
+          res = await api(base + "/upload", { method: "POST", body: packageData, timeoutMs: 300000 });
+          res.packageData = packageData;
+        } else if (folder) {
+          const body = { files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) };
           res = await api(`${base}/upload`, { method: "POST", body, timeoutMs: 300000 });
         } else {
           res = await api(`${base}/upload`, { method: "POST", body: files[0], headers: { "Content-Type": "application/zip" }, timeoutMs: 300000 });

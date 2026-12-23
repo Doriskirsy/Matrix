@@ -245,3 +245,112 @@ def test_mcp_server_calls_back_into_network(tmp_path: Path):
         assert len(net.store.tasks) == 1 and next(iter(net.store.tasks.values())).status.value == "completed"
     finally:
         server.should_exit = True
+
+
+def test_agent_profile_import(tmp_path):
+    import base64
+    import io
+    import zipfile
+    from matrix.protocol import _identity
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    url = "/api/agents/upload"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("demo/SOUL.md", "整理交付风险")
+        z.writestr("demo/agent.json", json.dumps({"name": "交付助手", "reports": "列出阻塞", "authority": ["web.research"]}))
+    draft = c.post(url, content=buf.getvalue()).json()
+    assert "authority" not in draft
+    assert draft.pop("manifest")["files"] == ["SOUL.md", "agent.json"]
+    a = c.post("/api/agents/import", json={"agent": draft, "zip": base64.b64encode(buf.getvalue()).decode()}).json()
+    node = net.store.agents[a["id"]]
+    assert (net.agent_home(node.id) / "SOUL.md").read_text(encoding="utf8") == "整理交付风险"
+    assert not node.authority and "profile" not in node.to_dict()
+    assert "列出阻塞" in " ".join(_identity(node))
+    assert a["profile"]["soul"] == "整理交付风险"
+    data = base64.b64encode("检查进度".encode()).decode()
+    entry = {"path": "demo/SOUL.md", "data": data}
+    assert c.post(url, json={"files": [entry]}).json()["description"] == "检查进度"
+    for files in ([entry, entry], [dict(entry, path="../SOUL.md")], []):
+        assert c.post(url, json={"files": files}).status_code == 400
+    assert c.patch("/api/agents/" + node.id, json={"profile": {}}).is_success
+    assert "列出阻塞" not in " ".join(_identity(node))
+
+
+
+def test_free_agent_files(tmp_path):
+    import base64
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+
+    def entry(path, content=b"data"):
+        return {"path": "sample/" + path, "data": base64.b64encode(content).decode()}
+
+    files = [entry("docs/SOUL.md"), entry("data/raw.bin", bytes(range(256)))]
+    draft = c.post("/api/agents/upload", json={"files": files}).json()
+    assert draft["name"] == "sample" and not draft["description"]
+    assert not draft["profile"]["soul"]
+    files.extend([entry("AGENTS.md", b"Check tests"), entry("MEMORY.md"), entry("skills/check/SKILL.md"),
+                  entry("mcp.json"), entry("requirements.txt"), entry("run.py"), entry(".env")])
+    draft = c.post("/api/agents/upload", json={"files": files}).json()
+    manifest = draft.pop("manifest")
+    assert manifest["excluded"] == [".env"]
+    assert manifest["recognized"]["skills/check/SKILL.md"] == "技能"
+    assert manifest["recognized"]["mcp.json"] == "MCP"
+    assert draft["profile"]["instructions"] == "Check tests"
+    draft["description"] = "用户补充"
+    before = len(net.store.agents)
+    for bad in ("../evil", "/root", "a:bad", "CON", "raw/../../x", "docs/soul.md", "data"):
+        assert c.post("/api/agents/import", json={"agent": draft, "files": files + [entry(bad)]}).status_code == 400
+    assert len(net.store.agents) == before
+    a = c.post("/api/agents/import", json={"agent": draft, "files": files}).json()
+    home = net.agent_home(a["id"])
+    assert not (home / ".env").exists()
+    assert (home / "data/raw.bin").read_bytes() == bytes(range(256))
+    assert (home / "docs/SOUL.md").is_file()
+    assert not a["authority"]
+
+
+
+def test_agent_export_roundtrip(tmp_path):
+    import base64
+    import io
+    import zipfile
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    body = {"agent": {"name": "文档助手", "description": "整理资料", "authority": ["web.research"]},
+            "files": [{"path": path, "data": base64.b64encode(data).decode()} for path, data in (
+                ("skills/a/SKILL.md", b"skill"), ("mcp.json", b"{}"), ("MEMORY.md", b"old"),
+                ("agent.json", b'{"owner_id":"bad"}'), ("docs/notes", b"original"))],
+            "memory": "初始偏好"}
+    a = c.post("/api/agents/import", json=body).raise_for_status().json()
+    url = "/api/agents/" + a["id"]
+    home = net.agent_home(a["id"])
+    assert (home / "MEMORY.md").read_text(encoding="utf8") == "初始偏好"
+    (home / "MEMORY.md").write_text("运行中的记忆", encoding="utf8")
+    (home / "private.txt").write_bytes(b"private")
+    c.patch(url, json={"profile": {"soul": "新角色", "instructions": "新规范"}}).raise_for_status()
+    other = TestClient(create_app(net))
+    login(other, "other@example.com")
+    assert other.get(url + "/export").status_code in (403, 404, 409)
+    data = c.get(url + "/export").raise_for_status().content
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        assert "private.txt" not in z.namelist()
+        assert z.read("MEMORY.md").decode() == "初始偏好"
+        assert z.read("docs/notes") == b"original"
+        assert "authority" not in json.loads(z.read("agent.json"))
+        assert "owner_id" not in json.loads(z.read("agent.json"))
+    draft = c.post("/api/agents/upload", content=data).raise_for_status().json()
+    assert draft["profile"]["soul"] == "新角色" and draft["profile"]["instructions"] == "新规范"
+    assert draft["manifest"]["recognized"]["mcp.json"] == "MCP"
+    assert draft["manifest"]["recognized"]["skills/a/SKILL.md"] == "技能"
+    assert draft["memory"] == "初始偏好"
+    body = {"agent": {"name": "新助手", "description": "工作助手"}, "memory": "新偏好"}
+    new = c.post("/api/agents/import", json=body).raise_for_status().json()
+    assert (net.agent_home(new["id"]) / "MEMORY.md").read_text(encoding="utf8") == "新偏好"
