@@ -284,6 +284,8 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 
 ### 3.3 Agent（Agent 的所有者配，对它参与的每个会话生效）
 
+已有云端 Agent 也可由所有者[从文件包合并工作规则和资料](reference/domain.md#从文件创建-agent)。导入保留会话历史，未选中的私有文件和配置保持原样。
+
 | 配置 | 对会话的影响 | 怎么设 | 什么时候生效 |
 |---|---|---|---|
 | 工作规则 `profile` | 角色原则、关注、行动与汇报，供模型参考 | `PATCH /api/agents/{agent_id}` | 它的下一轮 |

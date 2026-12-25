@@ -6,10 +6,13 @@ import ntpath
 import stat
 import unicodedata
 import zipfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 LIMIT = 20_000_000
 COUNT = 1000
+DEFINITIONS = {"agent.json", "soul.md", "agents.md"}
 KNOWN = {"agent.json": "配置", "soul.md": "角色", "agents.md": "工作规范", "memory.md": "初始记忆",
          "mcp.json": "MCP", ".mcp.json": "MCP", "requirements.txt": "Python 依赖", "package.json": "Node.js 依赖"}
 
@@ -72,6 +75,8 @@ def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
             recognized[name] = KNOWN[key]
         elif len(bits) == 3 and bits[0] == "skills" and leaf == "skill.md":
             recognized[name] = "技能"
+    if not files and ("zip" in payload or "files" in payload):
+        raise ValueError
     if "agent" in payload and "memory" in payload:
         memory = payload["memory"]
         if not isinstance(memory, str):
@@ -129,7 +134,7 @@ def save_source(path: Path, files: dict[str, bytes]) -> None:
         try:
             with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
                 for name, data in files.items():
-                    if name.lower() not in {"agent.json", "soul.md", "agents.md"}:
+                    if name.lower() not in DEFINITIONS:
                         archive.writestr(name, data)
         except OSError:
             target.close()
@@ -158,3 +163,67 @@ def export_zip(source: Path, meta: dict, profile: dict[str, str]) -> bytes:
     if buf.tell() > LIMIT:
         raise ValueError("压缩后超过导入上限")
     return buf.getvalue()
+
+def attachments(files: dict[str, bytes]) -> dict[str, bytes]:
+    return {k: v for k, v in files.items() if k.lower() not in DEFINITIONS}
+
+
+def conflicts(home: Path, source: Path, files: dict[str, bytes]) -> list[str]:
+    """只比较包内路径，不公开私有内容。"""
+    if any(p.is_symlink() or p.is_junction() for p in (home.parent, home, source.parent, source)):
+        raise ValueError
+    existing = set()
+    if source.exists():
+        with zipfile.ZipFile(source) as archive:
+            existing.update(archive.namelist())
+    result = []
+    for name in attachments(files):
+        path = home
+        for part in name.split("/"):
+            path = path / part
+            if path.is_symlink() or path.is_junction():
+                raise ValueError
+        if path.exists() or name in existing:
+            result.append(name)
+    return result
+
+
+@contextmanager
+def merge_files(home: Path, source: Path, files: dict[str, bytes], overwrite: set[str], meta: dict, profile: dict):
+    """暂存附件与快照，状态保存失败时逆序还原。"""
+    if set(conflicts(home, source, files)) - overwrite:
+        raise ValueError
+    merged = {}
+    if source.exists():
+        with zipfile.ZipFile(source) as archive:
+            merged = {k: archive.read(k) for k in archive.namelist()}
+    merged.update(files)
+    with TemporaryDirectory(dir=source.parent.parent, ignore_cleanup_errors=True) as tmp:
+        stage = Path(tmp)
+        install(stage / "files", files)
+        snapshot = stage / "source.zip"
+        save_source(snapshot, merged)
+        # 确保合并后仍可重新导入。
+        unpack(export_zip(snapshot, meta, profile), False)
+        targets = [(stage / "files" / k, home / k) for k in files]
+        targets.append((snapshot, source))
+        with ExitStack() as undo:
+            for i, (new, dest) in enumerate(targets):
+                missing = []
+                parent = dest.parent
+                while not parent.exists():
+                    missing.append(parent)
+                    parent = parent.parent
+                for directory in reversed(missing):
+                    directory.mkdir()
+                    undo.callback(directory.rmdir)
+                if dest.exists():
+                    if not dest.is_file():
+                        raise ValueError
+                    backup = stage / str(i)
+                    dest.replace(backup)
+                    undo.callback(backup.replace, dest)
+                new.replace(dest)
+                undo.callback(dest.unlink)
+            yield
+            undo.pop_all()

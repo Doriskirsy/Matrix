@@ -739,6 +739,48 @@ class Network:
         if known is not None and workspace not in {w.get("id") for w in known}:
             raise NetworkError(f"设备 {d.name} 的 dsh 里没有这个工作区（先在 dsh 里添加，连接器重连后再选）")
 
+    def import_agent_files(self, agent_id: str, actor: str, files: dict[str, bytes],
+                           fields: dict | None = None, overwrite: tuple | list = ()) -> AgentNode | list[str]:
+        """未传 fields 时只预览冲突。保存时只合并所选附件和定义字段。"""
+        from zipfile import BadZipFile
+        from . import agent_package as package
+
+        with self._lock:
+            a = self.owned_agent(agent_id, actor)
+            if a.owner_id != actor or a.remote or a.device_runtime:
+                raise NetworkError("仅所有者可导入到云端 Agent")
+            home = self.store.root / "agents" / a.id
+            source = package.snapshot_path(self.store.root, a.id)
+            with self._home_lock(a.id):
+                try:
+                    if fields is None:
+                        return package.conflicts(home, source, files)
+                    if fields.keys() - {"profile", "capabilities", "name", "description"}:
+                        raise NetworkError("导入只能更新 Agent 定义和资料")
+                    if "profile" in fields:
+                        fields["profile"] = {**a.profile, **fields["profile"]}
+                    if "capabilities" in fields:
+                        fields["capabilities"] = _clean_caps(fields["capabilities"])
+                    if fields.get("name", a.name) != a.name and self.store.agent_by_name(fields["name"]):
+                        raise NetworkError("Agent 名称已存在，请取消覆盖名称")
+                    meta = {k: fields.get(k, getattr(a, k)) for k in ("name", "description", "capabilities")}
+                    previous = {k: getattr(a, k) for k in fields}
+                    with package.merge_files(home, source, files, set(overwrite), meta, fields.get("profile", a.profile)):
+                        try:
+                            for key, value in fields.items():
+                                setattr(a, key, value)
+                            self.store.save()
+                        except Exception:
+                            for key, value in previous.items():
+                                setattr(a, key, value)
+                            raise
+                except NetworkError:
+                    raise
+                except (OSError, ValueError, BadZipFile) as exc:
+                    raise NetworkError("导入失败，请重新预览并检查同名文件、路径、包大小和存储空间") from exc
+        self.bus.emit("agent.updated", agent=a.to_dict())
+        return a
+
     def export_agent(self, agent_id: str, actor: str) -> bytes:
         from .agent_package import export_zip, snapshot_path
         with self._lock:
@@ -748,10 +790,10 @@ class Network:
             meta = {"name": a.name, "description": a.description, "capabilities": list(a.capabilities)}
             profile = dict(a.profile)
             source = snapshot_path(self.store.root, a.id)
-        try:
-            return export_zip(source, meta, profile)
-        except (OSError, ValueError) as exc:
-            raise NetworkError("导出失败，请检查资料快照和包大小") from exc
+            try:
+                return export_zip(source, meta, profile)
+            except (OSError, ValueError) as exc:
+                raise NetworkError("导出失败，请检查资料快照和包大小") from exc
 
     def delete_agent(self, agent_id: str, actor: str | None = None) -> None:
         with self._lock:

@@ -320,6 +320,8 @@ Agent 属于创建它的用户（所有者），只有所有者能改、能删�
 
 导入云端 Agent 时，先向 `POST /api/agents/upload` 提交 ZIP、JSON `{"zip":"Base64"}` 或 `{"files":[{"path":"demo/说明.txt","data":"Base64"}]}`，返回草稿和 `manifest`（root、files、recognized、excluded）。确认后向 `POST /api/agents/import` 提交相同 JSON 包，另加 `agent` 字段（下述创建参数），返回创建后的 Agent。预览不持久化。预览响应中的 `memory` 为初始记忆文本，创建时可传同名字段替换，空字符串移除，也可只传 `agent` 和非空 `memory` 创建。所有者可用 `GET /api/agents/{agent_id}/export` 下载 ZIP（已保存定义与初始资料快照，不含运行时写回）。格式错误返回 400，创建参数错误返回 422。详见[文件约定](reference/domain.md#从文件创建-agent)。
 
+已有云端 Agent 的所有者可向 `POST /api/agents/{agent_id}/upload` 提交同格式的包，核对 `manifest.conflicts`（与私有目录或快照同名的附件）。再向 `POST /api/agents/{agent_id}/import` 提交包及所选变更，例如 `{"zip":"Base64","selected":["docs/a.txt"],"overwrite":[],"patch":{"profile":{"instructions":"复核来源"}}}`。只有 `selected` 中的附件会合并，覆盖同名文件还须列入 `overwrite`。定义只取 `patch` 里的 name、description、capabilities 和 profile 子字段，不改变运行设置。返回同一 ID 的 Agent。
+
 #### `POST /api/agents`：新建 Agent
 
 可选对象 `profile` 定义工作规则，`soul` 和 `instructions` 各最长 16000 字符，`watches`、`does`、`reports` 各最长 2000 字符。可编辑者的 Agent 视图包含该对象。

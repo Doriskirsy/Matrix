@@ -354,3 +354,61 @@ def test_agent_export_roundtrip(tmp_path):
     body = {"agent": {"name": "新助手", "description": "工作助手"}, "memory": "新偏好"}
     new = c.post("/api/agents/import", json=body).raise_for_status().json()
     assert (net.agent_home(new["id"]) / "MEMORY.md").read_text(encoding="utf8") == "新偏好"
+
+
+def test_import_into_existing_agent(tmp_path, monkeypatch):
+    import base64
+    import io
+    import zipfile
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    a = c.post("/api/agents", json={"name": "原助手", "description": "原描述", "authority": ["web.research"],
+                                    "profile": {"soul": "保留角色"}}).raise_for_status().json()
+    url = "/api/agents/" + a["id"]
+    home = net.agent_home(a["id"])
+    (home / "MEMORY.md").write_bytes(b"runtime")
+    (home / "private").write_bytes(b"secret")
+    files = [{"path": k, "data": base64.b64encode(v).decode()} for k, v in
+             (("AGENTS.md", b"new"), ("MEMORY.md", b"initial"), ("docs/file", b"doc"), (".env", b"secret"))]
+    body = {"files": files, "patch": {"profile": {"instructions": "new"}}, "selected": ["docs/file"]}
+    other = TestClient(create_app(net))
+    login(other, "other@example.org")
+    for op in ("/upload", "/import"):
+        assert other.post(url + op, json=body).status_code in (403, 404, 409)
+    assert c.post(url + "/upload", json=body).json()["manifest"]["conflicts"] == ["MEMORY.md"]
+    assert not (home / "docs").exists()
+    for bad in ({"files": []}, {"files": [dict(files[0], path="../bad")]}, {"selected": [".env"]},
+                {"selected": ["MEMORY.md"]}, {"patch": {"authority": []}}, {"zip": "AAAA"}):
+        assert 400 <= c.post(url + "/import", json=body | bad).status_code < 500
+    assert not (home / "docs").exists()
+    count = len(net.store.agents)
+    result = c.post(url + "/import", json=body).raise_for_status().json()
+    assert result["id"] == a["id"] and len(net.store.agents) == count
+    assert result["authority"] == a["authority"] and result["description"] == a["description"]
+    assert result["profile"]["instructions"] == "new" and result["profile"]["soul"] == "保留角色"
+    assert (home / "MEMORY.md").read_bytes() == b"runtime"
+    assert (home / "docs/file").read_bytes() == b"doc"
+    assert c.post(url + "/import", json=body).is_error
+    data = c.get(url + "/export").raise_for_status().content
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert set(archive.namelist()) == {"docs/file", "agent.json", "AGENTS.md", "SOUL.md"}
+        assert archive.read("AGENTS.md") == b"new"
+    repeat = {"zip": base64.b64encode(data).decode(), "selected": ["docs/file"], "overwrite": ["docs/file"]}
+    assert c.post(url + "/import", json=repeat).raise_for_status().json()["id"] == a["id"]
+    replace = body | {"selected": ["MEMORY.md"], "overwrite": ["MEMORY.md"], "patch": {"name": "新名称"}}
+    with monkeypatch.context() as m:
+        def fail():
+            raise OSError("disk full")
+        m.setattr(net.store, "save", fail)
+        assert c.post(url + "/import", json=replace).is_error
+    assert net.store.agents[a["id"]].name == "原助手"
+    assert (home / "MEMORY.md").read_bytes() == b"runtime"
+    with zipfile.ZipFile(io.BytesIO(c.get(url + "/export").content)) as archive:
+        assert "MEMORY.md" not in archive.namelist()
+    assert c.post(url + "/import", json=replace).is_success
+    assert (home / "MEMORY.md").read_bytes() == b"initial"
+    assert (home / "private").read_bytes() == b"secret"
+    with zipfile.ZipFile(io.BytesIO(c.get(url + "/export").content)) as archive:
+        assert archive.read("MEMORY.md") == b"initial" and archive.read("docs/file") == b"doc"

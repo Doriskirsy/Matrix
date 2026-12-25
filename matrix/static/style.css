@@ -1156,3 +1156,36 @@ button.ghost.del:hover { background: color-mix(in srgb, var(--rejected) 12%, tra
 .sched-form .se-people[hidden], .sched-form [data-scope][hidden] { display: none; }
 @media (max-width: 720px) { .routine-row { grid-template-columns: 1fr; } .routine-main { grid-row: auto; }
   .routine-where, .routine-ops { justify-self: start; } }
+
+/* Agent 编辑弹窗 */
+#agent-editor { width: min(800px, calc(100vw - 32px)); scroll-padding-block: 16px 88px; overflow-wrap: anywhere; }
+#agent-form h3, .af-behavior summary { font-size: var(--fs-md); margin: 0; font-weight: 600; }
+#agent-form h3 { padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.af-package, .af-behavior, .af-runtime { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.af-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.af-tools strong { margin-right: auto; }
+.af-export { padding: 8px; }
+.af-tools [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.af-runtime > div { margin-top: 16px; display: flex; flex-direction: column; gap: 16px; }
+.af-runtime[inert] { display: none; }
+.af-package .hint, .af-behavior .field, #af-manifest:not([hidden]), #af-status:not(:empty), #af-import-error:not(:empty) { margin: 8px 0 0; }
+#af-manifest { border-top: 1px solid var(--border); padding-top: 12px; }
+#af-manifest .af-tools, #af-manifest details { margin-top: 12px; }
+.af-list { max-height: 24vh; overflow: auto; }
+.af-list label { display: flex; align-items: baseline; gap: 8px; padding: 8px 0; }
+.af-list input { flex: none; }
+#af-status { color: var(--accent); }
+#agent-form summary { cursor: pointer; }
+#agent-form fieldset { min-width: 0; }
+@media (max-width: 560px) {
+  .af-tools strong { width: 100%; }
+  .af-tools button, .af-export { padding: 8px; font-size: var(--fs-sm); }
+}
+
+#agent-form.af-preview > :not(.af-package),
+#agent-form.af-preview .af-package > .af-tools,
+#agent-form.af-preview .af-package > .hint,
+#agent-editor:has(.af-preview) > section { display: none; }
+#af-manifest strong { display: block; }
+.af-preview #af-manifest { margin: 0; border: 0; padding: 0; }
+#agent-form .af-file textarea { font-family: var(--font-mono); }

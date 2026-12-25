@@ -462,7 +462,7 @@ footer a { color: var(--text-2); }
         <ul>
           <li>按权限生成插件覆盖层，沙箱只能写自己的工作目录；工作目录以外一律写不进，也不审批</li>
           <li>外面再包一层沙箱：只看得到自己这个席位或委托的工作目录与会话，别人的东西不存在</li>
-          <li>私有目录每轮挂载，写回时三方合并，冲突另存副本</li>
+          <li>私有目录每轮挂载，写回时三方合并，冲突另存副本。新建或编辑时可预览导入文件夹或 ZIP</li>
           <li>外部服务由网络带上凭证代为调用，运行时拿不到凭证</li>
         </ul></article>
       <div class="mid" aria-hidden="true">同一张网</div>
@@ -511,7 +511,7 @@ footer a { color: var(--text-2); }
         </div></div></div>
       </div>
 
-      <div class="link a-l1"><span>@ 交代 · 审批 · 验收</span><span class="more"><code>REST · SSE 事件流 · 附件上传 · IM 长连接</code></span></div>
+      <div class="link a-l1"><span>@ 交代 · 审批 · 验收</span><span class="more"><code>REST · SSE 事件流 · 附件上传 · Agent 包导入导出 · IM 长连接</code></span></div>
 
       <div class="node k-net a-net">
         <button type="button" class="node-head" aria-expanded="false" aria-controls="d-net">
@@ -558,7 +558,8 @@ footer a { color: var(--text-2); }
           <li><code>matrix.db</code> 或 PostgreSQL（<code>MATRIX_STORE</code>，可选）同一份状态按表存：只写变了的行，消息只追加，事件与每一轮运行也落库，可导出回 <code>state.json</code></li>
           <li><code>conversations/&lt;id&gt;/</code>每个席位独立的工作目录</li>
           <li><code>tasks/&lt;id&gt;/deliveries/</code>委托交付时的产物快照</li>
-          <li><code>agents/&lt;id&gt;/</code>Agent 私有目录，网络不读、不注入</li>
+          <li><code>agents/&lt;id&gt;/</code>Agent 私有目录，云端所有者可按文件确认导入</li>
+          <li><code>agent-packages/&lt;id&gt;.zip</code>导入资料快照，导出时不收集运行新增文件</li>
           <li><code>flow/&lt;id&gt;.json</code>私有目录文件的来源标签，Agent 写不到</li>
           <li><code>projects/&lt;id&gt;/</code>档案文件、项目技能与变更日志 <code>log.jsonl</code>；<code>plugins/</code> 装好的插件包，<code>plugin-data/</code> 插件记录与插件服务的数据（<code>service/</code>）</li>
           <li><code>releases/&lt;id&gt;/v&lt;N&gt;/</code>发布物按版本固定的快照：技能、文件、插件页面代码</li>
