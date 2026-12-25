@@ -2956,7 +2956,7 @@ function renderConvList() {
     : c.blocked ? `<span class="dot-live blocked" title="${(c.resumable || []).length ? "上一轮中断，你可以继续" : "有成员上一轮中断"}"></span>`
     : unread(c) && !opened(c) ? '<span class="dot-live unread" title="定时任务有新结果"></span>' : "";
   // 每个对话只占一行：名字 + 状态点 / 待审核（不再显示最后一条消息，省出垂直空间）
-  // extra：名字后面的附加信息（折叠后的会话数）；after：<a> 之后、同一行里的按钮（折叠开关）
+  // extra：名字后面的附加信息（折叠后的会话数）；after：链接后的折叠开关或子会话列表
   const item = (href, sel, icon, name, c, cls = "", extra = "", after = "") => `<li class="${sel ? "selected" : ""} ${cls}"><a href="#${esc(href)}" title="${esc(name)}"${sel ? ' aria-current="page"' : ""}>
       ${icon}<span class="c-body"><span class="t"><span class="n">${esc(name)}</span>${dot(c)}
         ${c && pending.has(c.id) ? '<span class="pill pending" title="有待审核的 Agent 提议">待审核</span>' : ""}${extra}</span></span></a>${after}</li>`;
@@ -2987,22 +2987,23 @@ function renderConvList() {
   }).join("") || '<li class="empty">还没有项目</li>';
 
   // 只列出聊过的私聊（以及当前打开的那个）；要和新的 Agent 私聊，在 Agent 卡片上点“对话”。
-  // 每个 Agent 一行（主会话），另开的会话挂在下面；助理的主会话在侧栏顶部，另开的会话列在最前面
+  // 每个 Agent 一行（主会话），另开的会话挂在下面；助理已有顶部入口，仅在有可见子会话时列出它的主会话
   const shown = (c) => c.message_count || opened(c);
   const extra = (aid) => live.filter((x) => x.kind === "dm" && !x.primary && x.agent_id === aid && shown(x))
     .sort((a, b) => b.updated_at - a.updated_at);
-  const nested = (aid) => extra(aid).map((x) => item(x.id, opened(x), "", x.title, x, "nested")).join("");
-  const mains = live.filter((c) => c.kind === "dm" && c.primary && c !== home);
+  const mains = live.filter((c) => c.kind === "dm" && c.primary);
   const others = [...new Set(live.filter((c) => c.kind === "dm" && !c.primary && shown(c)).map((c) => c.agent_id))]
-    .filter((aid) => aid !== S.me?.assistant_id && !mains.some((m) => m.agent_id === aid));
-  const groups = [...mains.filter((c) => shown(c) || extra(c.agent_id).length), ...others.map((aid) => ({ agent_id: aid, orphan: true }))]
+    .filter((aid) => !mains.some((m) => m.agent_id === aid));
+  const groups = [...mains.filter((c) => (c !== home && shown(c)) || extra(c.agent_id).length), ...others.map((aid) => ({ agent_id: aid, orphan: true }))]
     .sort((a, b) => Math.max(b.updated_at || 0, ...extra(b.agent_id).map((x) => x.updated_at))
       - Math.max(a.updated_at || 0, ...extra(a.agent_id).map((x) => x.updated_at)));
-  const helperSessions = home ? extra(home.agent_id).map((x) => item(x.id, opened(x), avatar(aname(x.agent_id), "sm"),
-    `${aname(x.agent_id)} · ${x.title}`, x)).join("") : "";
-  $("#dm-list").innerHTML = helperSessions + groups.map((c) => (c.orphan
-    ? item(`dm-${c.agent_id}`, false, avatar(aname(c.agent_id), "sm"), aname(c.agent_id), null)
-    : item(c.id, opened(c), avatar(aname(c.agent_id), "sm"), aname(c.agent_id), c)) + nested(c.agent_id)).join("")
+  $("#dm-list").innerHTML = groups.map((c) => {
+    const name = aname(c.agent_id);
+    const children = extra(c.agent_id).map((x) => item(x.id, opened(x), "", x.title, x, "nested")).join("");
+    const sessions = children ? `<ul class="conv-list" aria-label="${esc(name)} 的会话">${children}</ul>` : "";
+    return item(c.orphan ? `dm-${c.agent_id}` : c.id, !c.orphan && opened(c), avatar(name, "sm"), name,
+      c.orphan ? null : c, "", "", sessions);
+  }).join("")
     || '<li class="empty">还没有私聊。在 Agent 卡片上点“对话”开始。</li>';
 
   const archived = convs.filter((c) => c.archived);

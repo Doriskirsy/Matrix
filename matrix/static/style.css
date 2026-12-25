@@ -267,8 +267,9 @@ button.icon svg { width: 14px; height: 14px; }
 .conv-list a { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: var(--radius-sm); color: inherit; text-decoration: none; }
 .conv-list a:hover { background: var(--surface-3); }
 .conv-list a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.conv-list li.selected a { background: var(--accent-soft); }
+.conv-list li.selected > a { background: var(--accent-soft); }
 .conv-list li.nested a { padding-left: 24px; }  /* 项目会话挂在项目下面：只缩进，不带头像 */
+#dm-list li.nested a { padding-left: 56px; }  /* Agent 名称前还有 24px 头像和 8px 间距 */
 .conv-list li.nested .t { font-weight: 400; color: var(--text-2); }
 .conv-list li.nested.selected .t { color: var(--text); }
 /* 项目折叠开关：在项目这一行右边，悬停、聚焦或已折叠时显出来；箭头朝下 = 展开着，朝右 = 折叠了 */
@@ -627,7 +628,7 @@ kbd { font: var(--fs-xs) var(--font-mono); padding: 1px 6px; border-radius: var(
   body > .rail { grid-row: 1; }
   body > main { grid-row: 2; }
   .rail-resize { display: none; }  /* 窄屏下侧栏变成顶栏，不能拖宽 */
-  .rail { flex-direction: row; align-items: center; gap: 12px; padding: 12px 16px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .rail { flex-flow: row wrap; align-items: center; gap: 12px; padding: 12px 16px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .brand { padding: 0 6px 0 0; white-space: nowrap; }
   .rail nav { flex-direction: row; gap: 4px; }
   .tab { width: auto; }
@@ -635,8 +636,8 @@ kbd { font: var(--fs-xs) var(--font-mono); padding: 1px 6px; border-radius: var(
   .rail-status { padding: 0; }
   .me-btn { width: auto; }
   .me-btn #me-email, .me-btn .chev { display: none; }  /* 横着的顶栏里只留头像 */
-  /* 窄屏下左栏变成顶栏：对话列表改成可横向滚动的一排 */
-  .rail-convs { flex: 0 1 auto; min-width: 0; flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 0 0 0 12px; border-top: 0; border-left: 1px solid var(--border); }
+  /* 对话列表独占顶栏最后一排，避免导航和账号把私聊挤到零宽 */
+  .rail-convs { order: 3; flex: 0 0 100%; min-width: 0; flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 0; border-top: 0; }
   .rail-convs-head { padding: 0; }
   .rail-convs-head h2 { display: none; }
   /* 横着的顶栏：每组对话的“+”和列表排成一行；空列表的提示不占高度（否则顶栏有两百多像素高） */
@@ -644,6 +645,9 @@ kbd { font: var(--fs-xs) var(--font-mono); padding: 1px 6px; border-radius: var(
   .rail-convs .conv-list > .empty { display: none; }
   .conv-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0; gap: 4px; }
   .conv-list a { padding: 6px 8px; }
+  #dm-list > li { min-width: max-content; }
+  #dm-list li.nested a { padding-left: 8px; }
+  #dm-list li.nested a::before { content: "↳"; color: var(--muted); }
   .conv-list .t { white-space: nowrap; }
   .view, .view.chats { grid-template-columns: minmax(0, 1fr); grid-auto-rows: min-content; align-content: start; overflow-y: auto; }
   /* 堆叠后各列按内容高度排布：基础样式里的 min-height:0 是给“列内滚动”用的，
@@ -661,14 +665,13 @@ kbd { font: var(--fs-xs) var(--font-mono); padding: 1px 6px; border-radius: var(
    由滚动改为靠自身换行，任何元素都不再顶出视口。 */
 @media (max-width: 620px) {
   body { grid-template-rows: auto minmax(0, 1fr); }
-  .rail { flex-wrap: wrap; gap: 8px; padding: 8px 12px; overflow-x: visible; }
+  .rail { gap: 8px; padding: 8px 12px; overflow-x: visible; }
   .brand { font-size: 0; gap: 0; padding: 0; }
   .brand-mark { width: 24px; height: 24px; }
   .rail nav { flex: 1; min-width: 0; }
   .tab { padding: 8px 6px; font-size: var(--fs-md); white-space: nowrap; }
   .tab svg { display: none; }
   .rail-foot { width: 100%; margin: 0; font-size: var(--fs-sm); justify-content: space-between; }
-  .rail-convs { order: 3; width: 100%; padding: 0; border-left: 0; }
   #project-page.chat-on #thread-head { flex-wrap: wrap; row-gap: 8px; }
   .conv-switch { flex-basis: 100%; }  /* 手机宽度：对话切换单独一行，操作换到下一行 */
   /* 窄屏：委托路线放不下“A → B”，名称单行省略，状态换到下一行 */
