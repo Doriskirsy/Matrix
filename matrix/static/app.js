@@ -4683,7 +4683,19 @@ function bindAttachments() {
 // 群聊与项目会话里 @ 谁谁接任务：输入 @ 弹出成员列表补全（成员列表由网络给）。项目会话里没 @ 时交给默认成员
 // （有的话）。私聊不需要 @。
 const members = () => (S.conv?.members || proj(S.conv?.project_id)?.member_ids || []).map(agent).filter(Boolean);
-const mentionedIn = (text) => members().filter((a) => text.toLowerCase().includes(`@${a.name.toLowerCase()}`));
+function mentionedIn(text, candidates) {
+  // 与 Network.resolve_mentions 一致：先匹配长名字，再用空格替换已匹配的片段。
+  const byLength = candidates.map((a) => ({ agent: a, length: [...a.name].length }))
+    .sort((a, b) => b.length - a.length);
+  return byLength.filter(({ agent: a }) => {
+    const name = a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[iIİı]/g, "[iIİı]");
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_.])@${name}(?![\\p{L}\\p{N}_-])`, "giu");
+    const rest = text.replace(pattern, " ");
+    if (rest === text) return false;
+    text = rest;
+    return true;
+  }).map(({ agent: a }) => a);
+}
 
 function renderComposer() {
   composerHint();
@@ -4693,24 +4705,19 @@ function renderComposer() {
 function composerHint() {
   const c = S.conv;
   if (!c) return;
-  const m = $("#msg"), who = mentionedIn(m.value);
+  const m = $("#msg");
   if (c.kind === "dm") {
     m.placeholder = "和它说点什么";
     $("#msg-hint").innerHTML = SEND_HINT;
     return;
   }
-  if (c.kind === "routine") {
-    const peer = agent(c.agent_id);
-    m.placeholder = peer ? `接着交代 ${peer.name}，或者 @ 项目里的成员` : "@ 项目里的成员把事交给它";
+  const candidates = members(), who = mentionedIn(m.value, candidates);
+  if (c.kind === "session" || c.kind === "routine") {
+    const peer = candidates.find((a) => a.id === c.agent_id);
+    m.placeholder = c.kind === "session" ? "输入消息，或 @ 项目成员"
+      : peer ? `接着交代 ${peer.name}，或者 @ 项目里的成员` : "@ 项目里的成员把事交给它";
     $("#msg-hint").innerHTML = (who.length ? `交给 ${who.map((a) => esc(a.name)).join("、")}`
-      : peer ? `交给 ${esc(peer.name)}` : '<span class="warn">没有 @ 任何人：消息会留在这里，但不会有 Agent 处理</span>') + ` · ${SEND_HINT}`;
-    return;
-  }
-  if (c.kind === "session") {
-    const others = members().length > 1;
-    m.placeholder = others ? "问问项目里的情况，或者交代一件事；@ 你的其他 Agent 直接交给它" : "问问项目里的情况，或者交代一件事";
-    $("#msg-hint").innerHTML = (who.length ? `交给 ${who.map((a) => esc(a.name)).join("、")}`
-      : others ? "交给助理 · @ 你的其他 Agent 直接交给它" : "交给助理") + ` · ${SEND_HINT}`;
+      : peer ? `交给 ${esc(peer.name)}` : '<span class="warn">仅保存，无人接收</span>') + ` · ${SEND_HINT}`;
     return;
   }
   m.placeholder = "@ 一个成员把任务交给它，例如：@Product Strategy Agent 研究一个新的 AI 产品机会";
