@@ -668,8 +668,9 @@ kbd { font: var(--fs-xs) var(--font-mono); padding: 1px 6px; border-radius: var(
   .rail { gap: 8px; padding: 8px 12px; overflow-x: visible; }
   .brand { font-size: 0; gap: 0; padding: 0; }
   .brand-mark { width: 24px; height: 24px; }
-  .rail nav { flex: 1; min-width: 0; }
-  .tab { padding: 8px 6px; font-size: var(--fs-md); white-space: nowrap; }
+  .rail nav { flex: 1; min-width: 0; flex-wrap: wrap; gap: 2px; }
+  .rail nav > .tab, #nav-more { padding: 8px 4px; gap: 4px; white-space: nowrap; }
+  #more-cur:empty { display: none; }
   .tab svg { display: none; }
   .rail-foot { width: 100%; margin: 0; font-size: var(--fs-sm); justify-content: space-between; }
   #project-page.chat-on #thread-head { flex-wrap: wrap; row-gap: 8px; }
