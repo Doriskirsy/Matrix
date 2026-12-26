@@ -1198,3 +1198,41 @@ button.ghost.del:hover { background: color-mix(in srgb, var(--rejected) 12%, tra
 #af-manifest strong { display: block; }
 .af-preview #af-manifest { margin: 0; border: 0; padding: 0; }
 #agent-form .af-file textarea { font-family: var(--font-mono); }
+
+/* Agent 只读文件浏览器 */
+#agent-list [data-files] { margin-left: auto; flex: none; }
+#af-view-files { float: right; }
+dialog.agent-files { width: min(1080px, calc(100vw - 32px)); height: min(760px, 84vh); overflow: hidden; }
+dialog.agent-files[open] { display: flex; flex-direction: column; }
+.agent-files header, .files-path, .files-source { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.agent-files h2 { flex: 1; margin: 0; font-size: var(--fs-lg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-files header button, .files-path button, .files-path small { flex: none; }
+.files-source select { width: min(40%, 320px); }
+.files-source .hint { margin: 0; flex: 1; }
+.files-layout { display: grid; grid-template-columns: minmax(0, 32%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
+.files-tree { overflow: auto; background: var(--surface-2); border-right: 1px solid var(--border); padding: 12px; }
+.files-tree details, .files-tree summary { margin: 0; }
+.files-tree button, .files-tree summary { display: flex; justify-content: flex-start; align-items: center; gap: 8px; width: 100%; text-align: left; white-space: normal; color: var(--text); background: transparent; border: 0; border-radius: var(--radius-sm); font-size: var(--fs-md); font-weight: 400; padding: 6px 8px; cursor: pointer; }
+.files-tree button:hover, .files-tree summary:hover { background: var(--surface-3); }
+.files-tree button[aria-current] { background: var(--accent-soft); color: var(--accent); }
+.files-tree summary::before { content: "▸"; }
+.files-tree details[open] > summary::before { content: "▾"; }
+.files-tree details > div { margin-left: 12px; padding-left: 4px; border-left: 1px solid var(--border); color: var(--muted); min-width: 116px; }
+.files-tree details details details details > div { margin-left: 0; padding-left: 0; border: 0; }
+.files-tree bdi, .files-path bdi { overflow-wrap: anywhere; min-width: 0; }
+.files-reader { display: flex; flex-direction: column; min-height: 0; }
+.files-path { font-size: var(--fs-md); }
+.files-path bdi { overflow: auto; max-height: 12vh; }
+.files-path small { color: var(--muted); margin-left: auto; }
+.files-reader pre { flex: 1; max-height: none; border: 0; border-radius: 0; background: var(--surface); overflow: auto; margin: 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-md)/1.7 var(--font-mono); tab-size: 4; }
+.agent-files [data-back] { display: none; }
+@media (max-width: 700px) {
+  .files-layout { grid-template-columns: minmax(0, 1fr); }
+  .files-source { flex-direction: column; align-items: stretch; gap: 8px; }
+  .files-source select { width: 100%; }
+  .files-path { flex-wrap: wrap; gap: 8px; }
+  .files-path bdi { order: 1; width: 100%; }
+  .agent-files [data-back] { display: inline-flex; }
+  .agent-files:not(.reading) .files-reader, .agent-files.reading .files-tree { display: none; }
+  .agent-files header { gap: 8px; }
+}

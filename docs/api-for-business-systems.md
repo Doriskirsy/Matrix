@@ -371,6 +371,10 @@ curl -X POST $MATRIX/api/agents $AUTH -H "Content-Type: application/json" -d '{
 
 （示例里的 `$AUTH` 是上面那三个鉴权请求头，下同。返回只摘了本文列出的字段。）
 
+#### `GET /api/agents/{agent_id}/files` 查看 Agent 文件
+
+仅所有者可访问。省略查询参数返回 `sources`（来源标识到名称的映射）和 `notice`。指定 `source` 返回 `entries`（相对路径 `path`，目录有 `directory: true`，文件有字节数 `size`），可选 `truncated` 和 `checkpoint` 分别表示截断和上次运行的检查点。再传 `path` 返回 `text`，不能预览时返回 `reason`（`binary`、`large`、`unavailable`）。越权、路径非法、文件不存在返回 404。来源及限制见[查看 Agent 文件](reference/domain.md#查看-agent-文件)。
+
 #### `PATCH /api/agents/{agent_id}`：修改 Agent
 
 `profile` 整体替换，省略保留，传 `{}` 清空。字段同创建。

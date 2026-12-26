@@ -1110,6 +1110,11 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
                                     {k: files[k] for k in selected}, fields, overwrite)
         return network.agent_view(a, user.id)
 
+    @app.get("/api/agents/{agent_id}/files")
+    def agent_files(agent_id: str, user: Me, source: str = "", path: str = "") -> JSONResponse:
+        return JSONResponse(network.agent_files(agent_id, user.id, source, path),
+                            headers={"Cache-Control": "private, no-store"})
+
     @app.get("/api/agents/{agent_id}/export")
     def export_agent(agent_id: str, user: Me) -> Response:
         data = network.export_agent(agent_id, user.id)

@@ -781,6 +781,78 @@ class Network:
         self.bus.emit("agent.updated", agent=a.to_dict())
         return a
 
+    def agent_files(self, agent_id: str, actor: str, source: str = "", path: str = "") -> dict:
+        """只有所有者可以浏览。会话和委托还要通过原有的可见性与调用方检查。"""
+        from zipfile import BadZipFile
+        from . import agent_files as browser
+        from .agent_package import snapshot_path
+
+        with self._lock:
+            a = self.visible_agent(agent_id, actor)
+            self._check(a.owner_id == actor, "agent")
+            root = self.store.root
+            rules = {name: a.profile[key].encode() for key, name in
+                     (("instructions", "AGENTS.md"), ("soul", "SOUL.md")) if a.profile.get(key)}
+            notice = ("运行文件保存在外部平台，Matrix 无法读取。" if a.remote else
+                      "运行文件保存在你的设备上，Matrix 无法直接读取。" if a.device_runtime else "")
+            options = {"rules": "已保存的规则", "import": "导入资料"}
+            if not notice:
+                options["home"] = "私有目录"
+                # 列来源时枚举全部；打开具体文件时只核对指定会话或委托。
+                kind, _, ident = source.partition(":")
+                conversations = self.store.conversations
+                tasks = self.store.tasks
+                for conv in (conversations.values() if not source else
+                             [conversations[ident]] if kind == "seat" and ident in conversations else []):
+                    if (a.id in conv.seats and self.can_see_conv(conv, actor) and self.can_watch(a, actor, conv)
+                            and self.sees_process(a, actor, conv) and self.sees_reply_text(a, actor, conv)):
+                        options["seat:" + conv.id] = "对话 · " + (conv.title or "未命名") + " · " + conv.id[-6:]
+                for task in (tasks.values() if not source else
+                             [tasks[ident]] if kind == "task" and ident in tasks else []):
+                    if (task.delegatee_id == a.id and self.can_see_task(task, actor)
+                            and self.can_watch(a, actor, task=task)):
+                        options["task:" + task.id] = "委托 · " + task.id
+            if not source:
+                self._check(not path, "file")
+                return {"sources": options, "notice": notice}
+            self._check(source in options, "file")
+            if source == "rules":
+                if not path:
+                    return {"entries": [{"path": name, "size": len(data)} for name, data in rules.items()]}
+                self._check(path in rules, "file")
+                return browser.preview(rules[path])
+            lock = self._home_lock(a.id)
+            if source not in ("home", "import"):
+                kind, _, ref = source.partition(":")
+                if kind == "seat":
+                    ref += "/" + a.id
+                    folder = self._workdir_of(kind, ref, actor)
+                    base = root / "conversations" / ident
+                    self._check(folder in (base, base / a.id), "file")
+                else:
+                    folder = self.store.task_path(ref)  # 只读，不创建空工作目录
+                unit = self._ckpt_unit(kind, ref)
+        try:
+            if source in ("home", "import"):
+                with lock:
+                    if source == "home":
+                        return browser.directory(root, root / "agents" / a.id, path)
+                    return browser.imported(root, snapshot_path(root, a.id), path)
+            if unit:
+                ck = self.checkpoints.load(unit)
+                files = [f for f in ck.files if browser.allowed(f["path"], True)] if ck else []
+                if not path:
+                    return {"entries": [{"path": f["path"], "size": f["size"]} for f in files[:browser.MAX_ENTRIES]],
+                            "truncated": len(files) > browser.MAX_ENTRIES, "checkpoint": True}
+                item = next((f for f in files if f["path"] == path), None)
+                self._check(item is not None, "file")
+                if not item["stored"] or not self.content.has(item["sha"], item["size"]):
+                    return {"reason": "unavailable"}
+                return browser.read_text(root, self.content.path(item["sha"]))
+            return browser.directory(root, folder, path, output=True)
+        except (OSError, ValueError, KeyError, BadZipFile) as exc:
+            raise NetworkError("unknown file") from exc
+
     def export_agent(self, agent_id: str, actor: str) -> bytes:
         from .agent_package import export_zip, snapshot_path
         with self._lock:

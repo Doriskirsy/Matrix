@@ -83,7 +83,7 @@ curl -X PATCH $MATRIX/api/projects/prj-2ed74cc5 $AS_HOST $J -d '{"default_agent"
 
 ### 4. 编辑项目里的 Agent
 
-所有者要给已有云端 Agent 合并 ZIP 或文件夹时，先预览，再提交选中的定义和附件，具体见[文件导入约定](reference/domain.md#从文件创建-agent)。原 Agent 的 ID 和项目成员关系不变。
+只需查看当前规则或运行文件时，所有者可使用[只读文件视图](reference/domain.md#查看-agent-文件)。所有者要给已有云端 Agent 合并 ZIP 或文件夹时，先预览，再提交选中的定义和附件，具体见[文件导入约定](reference/domain.md#从文件创建-agent)。原 Agent 的 ID 和项目成员关系不变。
 
 **改 Agent 本身**（名字、设定、权限、模型），替它的所有者调：
 

@@ -434,3 +434,73 @@ def test_create_agent_with_selected_attachments(tmp_path):
     assert not (home / "docs/drop").exists() and not (home / "AGENTS.md").exists()
     with zipfile.ZipFile(io.BytesIO(c.get("/api/agents/" + result["id"] + "/export").content)) as archive:
         assert set(archive.namelist()) == {"docs/keep", "MEMORY.md", "agent.json"}
+
+
+def test_agent_file_browser(tmp_path):
+    """不变量 13、22、27：每次查看按所有者与会话权限核对，文件与导入快照分离。"""
+    import base64
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    files = [{"path": name, "data": base64.b64encode(value).decode()} for name, value in
+             (("MEMORY.md", b"original"), ("docs/中文.txt", b"<img onerror=alert(1)>"))]
+    a = c.post("/api/agents/import", json={"agent": {"name": "浏览助手", "description": "资料浏览",
+             "profile": {"instructions": "保存的规则"}}, "files": files}).raise_for_status().json()
+    aid = a["id"]
+    url = f"/api/agents/{aid}/files"
+    home = net.agent_home(aid)
+    (home / "MEMORY.md").write_bytes(b"runtime")
+    (home / "empty").mkdir()
+    (home / "zero").touch()
+    (home / ".env").write_bytes(b"token")
+    (home / "big").write_bytes(b"x" * 300000)
+    (home / "raw").write_bytes(b"abc\0def")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"secret")
+    (home / "hardlink").hardlink_to(outside)
+    try:
+        (home / "link").symlink_to(outside)
+        (home / "redirect").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pass  # Windows 未开启开发者模式
+
+    def get(source, path=""):
+        return c.get(url, params={"source": source, "path": path})
+
+    assert get("rules", "AGENTS.md").json()["text"] == "保存的规则"
+    assert get("home", "MEMORY.md").json()["text"] == "runtime"
+    assert get("import", "MEMORY.md").json()["text"] == "original"
+    assert get("home", "docs/中文.txt").json()["text"] == "<img onerror=alert(1)>"
+    assert get("home", "zero").json()["text"] == ""
+    assert get("home", "big").json()["reason"] == "large"
+    assert get("home", "raw").json()["reason"] == "binary"
+    listing = get("home").raise_for_status().json()
+    names = {x["path"] for x in listing["entries"]}
+    assert {"docs/中文.txt", "empty"} <= names and not names & {"hardlink", ".env", "link", "redirect"}
+    for path in ("../outside", "/outside", "C:outside", "docs\\..\\outside", "MEMORY.md:ads",
+                 "hardlink", ".env", "link", "redirect/outside", "missing", "empty"):
+        r = get("home", path)
+        assert r.status_code == 404 and str(tmp_path) not in r.text
+    other = TestClient(create_app(net))
+    login(other, "observer@example.org")
+    for source in ("", "home", "rules", "import"):
+        assert other.get(url, params={"source": source}).status_code == 404
+        assert other.get(url, params={"source": source, "path": "MEMORY.md"}).status_code == 404
+    node = net.store.agents[aid]
+    conv = net.create_conversation(agent_id=aid, actor=node.owner_id)
+    net.send_message(conv.id, "hello", actor=node.owner_id, background=False)
+    root = net.store.root / conv.seats[aid].workdir
+    (root / "result.txt").write_bytes(b"report")
+    assert get("seat:" + conv.id, "result.txt").json()["text"] == "report"
+    assert get("seat:" + conv.id, "agent-home/MEMORY.md").status_code == 404
+    assert get("seat:" + conv.id, "AGENT-HOME/MEMORY.md").status_code == 404
+    assert get("seat:" + conv.id, "DELEGATION.json").status_code == 404
+    assert get("home").headers["cache-control"] == "private, no-store"
+    assert get("seat:another").status_code == 404
+    node.device_runtime = "device"
+    assert get("home").status_code == 404 and get("seat:" + conv.id).status_code == 404
+    assert "设备" in c.get(url).json()["notice"]
+    node.device_runtime = None
+    node.remote = {"platform": "sample"}
+    assert "外部平台" in c.get(url).json()["notice"] and get("home").status_code == 404

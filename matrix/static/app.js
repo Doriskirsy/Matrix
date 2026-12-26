@@ -819,6 +819,147 @@ function renderAgentsView() { renderAgents(); renderAgentEditor(); }
 const chatBtn = (hash, label) => `<a class="button ghost sm chat-btn" href="#${esc(hash)}" aria-label="${esc(label)}">
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z"/></svg>对话</a>`;
 
+function openAgentFiles(agent) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "preview agent-files";
+  dlg.setAttribute("aria-labelledby", "files-title");
+  dlg.innerHTML = `<header><h2 id="files-title">${esc(agent.name)} · 文件</h2>
+    <button class="ghost sm" data-refresh>刷新</button><button class="ghost sm" data-close>关闭</button></header>
+    <div class="files-source"><select aria-label="文件来源" disabled></select>
+      <p class="hint" role="status">正在读取文件来源…</p></div>
+    <div class="files-layout">
+      <section class="files-tree" aria-label="目录"></section>
+      <section class="files-reader" aria-label="文件内容">
+        <div class="files-path"><button class="ghost sm" data-back>返回目录</button>
+          <bdi></bdi><small></small></div>
+        <pre tabindex="0" aria-live="polite">从左侧目录选择文件</pre>
+      </section>
+    </div>`;
+  document.body.append(dlg);
+  const select = $("select", dlg), hint = $(".hint", dlg), tree = $(".files-tree", dlg);
+  const title = $("bdi", dlg), size = $("small", dlg), text = $("pre", dlg);
+  const endpoint = "/api/agents/" + encodeURIComponent(agent.id) + "/files";
+  let version = 0, selected = "", notice = "";
+  const fetchFile = path => api(endpoint + "?" + new URLSearchParams({source: select.value, path}));
+  const reset = () => {
+    dlg.classList.remove("reading");
+    title.textContent = size.textContent = "";
+    text.textContent = "从左侧目录选择文件";
+  };
+  async function read(button, entry) {
+    const request = ++version;
+    tree.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    button.setAttribute("aria-current", "true");
+    selected = entry.path;
+    title.textContent = entry.path;
+    size.textContent = fmtSize(entry.size);
+    text.textContent = "加载中…";
+    text.scrollTop = 0;
+    dlg.classList.add("reading");
+    if ($("[data-back]", dlg).offsetWidth) $("[data-back]", dlg).focus();
+    try {
+      const data = await fetchFile(selected);
+      if (!dlg.open || request !== version) return;
+      const reasons = {large: "文件超过 256 KB，无法预览。", binary: "仅支持预览 UTF-8 文本文件。",
+        unavailable: "这份文件没有保存到上次运行的快照中。"};
+      text.textContent = reasons[data.reason] || data.text || "空文件";
+    } catch {
+      if (request === version) text.textContent = "无法读取文件。文件可能已移动或删除，请刷新后重试。";
+    }
+  }
+  function renderTree(entries, expanded) {
+    const root = new Map();
+    for (const entry of entries) {
+      let children = root;
+      const parts = entry.path.split("/");
+      parts.forEach((name, index) => {
+        if (!children.has(name)) children.set(name, {name, children: new Map()});
+        const node = children.get(name);
+        if (index === parts.length - 1 && !entry.directory) node.file = entry;
+        children = node.children;
+      });
+    }
+    let active;
+    function append(parent, children, prefix) {
+      const nodes = [...children.values()].sort((a, b) =>
+        Number(!!a.file) - Number(!!b.file) || a.name.localeCompare(b.name, "zh-CN", {numeric: true}));
+      for (const {name, file, children} of nodes) {
+        const path = prefix + name;
+        if (file) {
+          const btn = document.createElement("button");
+          btn.innerHTML = fileIcon(fileExt(name)) + "<bdi></bdi>";
+          $("bdi", btn).textContent = name;
+          btn.onclick = () => read(btn, file);
+          parent.append(btn);
+          if (path === selected) active = btn;
+        } else {
+          const dir = document.createElement("details");
+          dir.dataset.path = path;
+          dir.innerHTML = `<summary><span class="file-ico folder">${ICON.folder}</span><bdi></bdi></summary><div></div>`;
+          $("bdi", dir).textContent = name;
+          const sub = $("div", dir);
+          if (!children.size) sub.textContent = "空文件夹";
+          const fill = () => {
+            if (dir.open && !sub.childElementCount) append(sub, children, path + "/");
+          };
+          dir.ontoggle = fill;
+          parent.append(dir);
+          if (expanded.has(path) || selected.startsWith(path + "/")) { dir.open = true; fill(); }
+        }
+      }
+    }
+    append(tree, root, "");
+    if (active) { active.scrollIntoView({block: "nearest"}); active.click(); }
+    else if (selected) { selected = ""; text.textContent = "文件已不在当前目录，请重新选择。"; }
+  }
+  async function load(refresh) {
+    const request = ++version;
+    const expanded = new Set([...tree.querySelectorAll("details[open]")].map(el => el.dataset.path));
+    if (!refresh) { selected = ""; expanded.clear(); }
+    hint.textContent = "正在读取文件来源…";
+    reset();
+    select.disabled = true;
+    tree.textContent = "正在加载目录…";
+    try {
+      if (refresh) {
+        const data = await api(endpoint);
+        if (!dlg.open || request !== version) return;
+        const previous = select.value;
+        notice = data.notice;
+        select.replaceChildren(...Object.entries(data.sources).map(([id, label]) => new Option(label, id)));
+        select.value = Object.hasOwn(data.sources, previous) ? previous : data.sources.home ? "home" : "rules";
+        if (select.value !== previous) { selected = ""; expanded.clear(); }
+      }
+      const data = await fetchFile("");
+      if (!dlg.open || request !== version) return;
+      const notes = {home: "云端私有目录，包含导入的原文件和运行后写回的内容。当前规则请看“已保存的规则”。",
+        rules: "来自编辑页已保存的工作规则，按文件名展示。这里不读取运行目录。",
+        import: "导入时保存的附件和初始记忆，不包含运行后写入的内容。"};
+      hint.textContent = [notice, notes[select.value] || (data.checkpoint ? "上次运行结束时保存的产物。" : "这次对话或委托的云端产物。"),
+        data.truncated ? "仅显示前 3000 项。" : ""].filter(Boolean).join(" ");
+      tree.textContent = data.entries.length ? "" : "这里还没有文件，可切换上方的文件来源。";
+      select.disabled = false;
+      renderTree(data.entries, expanded);
+    } catch {
+      if (request !== version) return;
+      hint.textContent = "无法加载目录，请刷新重试。";
+      tree.replaceChildren();
+      select.disabled = !select.options.length;
+    }
+  }
+  select.onchange = () => load(false);
+  $("[data-refresh]", dlg).onclick = () => load(true);
+  $("[data-back]", dlg).onclick = () => {
+    dlg.classList.remove("reading");
+    tree.querySelector("[aria-current]")?.focus();
+  };
+  $("[data-close]", dlg).onclick = () => dlg.close();
+  dlg.onkeydown = e => { if (e.key === "Escape") e.stopPropagation(); };
+  dlg.onclose = () => { version++; dlg.remove(); };
+  dlg.showModal();
+  load(true);
+}
+
 function renderAgents() {
   // 卡片主体选中编辑；底部“对话”按钮直接打开私聊。按钮不能嵌套，所以“对话”是卡片里的另一个按钮。
   // 自己的在前；别人的只出现在和你同在的共享项目里，只能看名片
@@ -834,8 +975,11 @@ function renderAgents() {
         : a.remote ? `<span class="muted" title="在外部平台上运行">${esc(a.remote.platform_name || "外部平台")}</span>`
         : a.device_runtime ? `<span class="muted" title="在我的电脑上运行">${a.device_online ? esc(a.harness ? harnessLabel(a.harness) : "我的电脑") : "设备离线"}</span>`
         : '<span class="muted">云侧运行</span>'}</span>
+        ${a.owner_id === S.me?.id ? `<button type="button" class="ghost sm" data-files="${esc(a.id)}" aria-label="查看 ${esc(a.name)} 的文件">文件</button>` : ""}
         ${!a.mine && !a.public ? '<span class="muted">共享项目里协作</span>' : a.chat_enabled ? chatBtn(`dm-${a.id}`, `和 ${a.name} 私聊`) : '<span class="muted">不开放私聊</span>'}</div>
     </div></li>`).join("") || '<li class="empty">还没有 Agent。点“新建 Agent”创建一个。</li>';
+  $("#agent-list").querySelectorAll("[data-files]").forEach(b =>
+    b.onclick = () => openAgentFiles(agent(b.dataset.files)));
   $("#agent-list").querySelectorAll(".card-main").forEach((b) =>
     b.addEventListener("click", () => { S.agentSel = b.dataset.id; S.agentNew = false; renderAgents(); renderAgentEditor(true); }));
 }
@@ -1090,7 +1234,7 @@ function renderAgentEditor(force = false) {
         <p class="hint">介绍它负责的工作，帮助同一项目的其他 Agent 判断何时请它协作。</p></div>
       <div class="field"><label for="af-caps">能力</label><input id="af-caps" name="capabilities" value="${esc(x.capabilities.join(", "))}">
         <p class="hint">列出它擅长的事，多项用逗号分隔。</p></div>
-      <h3>工作文件</h3>
+      <h3>工作文件 ${a && a.owner_id === S.me?.id ? '<button type="button" class="link" id="af-view-files">查看文件</button>' : ""}</h3>
       <div class="af-tools">${["SOUL.md", "AGENTS.md", ...(isNew ? ["MEMORY.md"] : [])].map((file, i) =>
         `<button type="button" class="ghost" aria-pressed="${!i}" data-file="${i}">${file}</button>`).join("")}</div>
       ${[["soul", "角色与工作原则"], ["instructions", "工作规范"], ...(isNew ? [["memory", "初始记忆 · 仅云端，创建后由 Agent 维护"]] : [])].map(([key, title], i) =>
@@ -1163,6 +1307,7 @@ function renderAgentEditor(force = false) {
   if (a?.remote) bindRemoteSection(a);
   if (a && $("#af-public")) bindPublicSection(a);
   if (kept) return;  // 表单留着没动，上面的监听都还在
+  $("#af-view-files", f)?.addEventListener("click", () => openAgentFiles(a));
   const fileButtons = [...f.querySelectorAll("[data-file]")];
   fileButtons.forEach((btn, i) => btn.onclick = () => {
     fileButtons.forEach((b, j) => b.setAttribute("aria-pressed", String(i === j)));
