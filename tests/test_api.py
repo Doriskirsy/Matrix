@@ -412,3 +412,25 @@ def test_import_into_existing_agent(tmp_path, monkeypatch):
     assert (home / "private").read_bytes() == b"secret"
     with zipfile.ZipFile(io.BytesIO(c.get(url + "/export").content)) as archive:
         assert archive.read("MEMORY.md") == b"initial" and archive.read("docs/file") == b"doc"
+
+
+def test_create_agent_with_selected_attachments(tmp_path):
+    import base64
+    import io
+    import zipfile
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    files = [{"path": path, "data": base64.b64encode(b"source").decode()}
+             for path in ("AGENTS.md", "MEMORY.md", "docs/keep", "docs/drop", ".env")]
+    body = {"files": files, "agent": {"name": "资料助手", "description": "整理资料"}, "memory": "表单记忆"}
+    for invalid in ("docs/keep", ["missing"], [".env"], ["AGENTS.md"], ["MEMORY.md"], [{}]):
+        assert c.post("/api/agents/import", json=body | {"selected": invalid}).status_code == 422
+    result = c.post("/api/agents/import", json=body | {"selected": ["docs/keep"]}).raise_for_status().json()
+    home = net.agent_home(result["id"])
+    assert (home / "docs/keep").read_bytes() == b"source"
+    assert (home / "MEMORY.md").read_text(encoding="utf8") == "表单记忆"
+    assert not (home / "docs/drop").exists() and not (home / "AGENTS.md").exists()
+    with zipfile.ZipFile(io.BytesIO(c.get("/api/agents/" + result["id"] + "/export").content)) as archive:
+        assert set(archive.namelist()) == {"docs/keep", "MEMORY.md", "agent.json"}

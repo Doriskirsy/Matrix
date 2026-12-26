@@ -1172,9 +1172,15 @@ button.ghost.del:hover { background: color-mix(in srgb, var(--rejected) 12%, tra
 .af-package .hint, .af-behavior .field, #af-manifest:not([hidden]), #af-status:not(:empty), #af-import-error:not(:empty) { margin: 8px 0 0; }
 #af-manifest { border-top: 1px solid var(--border); padding-top: 12px; }
 #af-manifest .af-tools, #af-manifest details { margin-top: 12px; }
-.af-list { max-height: 24vh; overflow: auto; }
-.af-list label { display: flex; align-items: baseline; gap: 8px; padding: 8px 0; }
-.af-list input { flex: none; }
+.af-list { max-height: 18vh; overflow: auto; }
+#af-manifest > .af-list { max-height: 34vh; }
+.af-list label { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; }
+.af-selection, .af-selection label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.af-selection { margin-top: 12px; padding-block: 8px; border-block: 1px solid var(--border); }
+.af-selection button { margin-left: auto; }
+.af-list input, .af-list small, .af-selection input { flex: none; }
+.af-list label > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.af-list small, #af-count { font-size: var(--fs-sm); color: var(--muted); }
 #af-status { color: var(--accent); }
 #agent-form summary { cursor: pointer; }
 #agent-form fieldset { min-width: 0; }
@@ -1183,6 +1189,8 @@ button.ghost.del:hover { background: color-mix(in srgb, var(--rejected) 12%, tra
   .af-tools button, .af-export { padding: 8px; font-size: var(--fs-sm); }
 }
 
+#agent-form.af-preview { margin-top: 12px; }
+#agent-editor:has(.af-preview) > .muted,
 #agent-form.af-preview > :not(.af-package),
 #agent-form.af-preview .af-package > .af-tools,
 #agent-form.af-preview .af-package > .hint,

@@ -1070,7 +1070,7 @@ function renderAgentEditor(force = false) {
   if (a && !a.mine) { renderAgentReadonly(box, a); return; }
   const x = a || { name: "", description: "", capabilities: [], authority: ["web.research", "connector.use"], chat_enabled: true };
   const { form: f, kept } = fillEditor(box, `<h2 class="panel-title">${a ? esc(a.name) : "新建 Agent"}</h2>
-    <p class="muted">${a ? "修改后点击保存生效。" : "定义它能做什么，以及最多能被授予哪些权限。"}</p>
+    <p class="muted">${a ? "修改后点击保存生效。" : "介绍它的职责，并设置它能使用的权限。"}</p>
     <form class="editor" id="agent-form">
       ${isNew || a.owner_id === S.me?.id ? `<section class="af-package">
         <div class="af-tools"><strong>Agent 文件包</strong>
@@ -1078,7 +1078,7 @@ function renderAgentEditor(force = false) {
           <button type="button" class="ghost" id="af-folder">导入文件夹</button>` : ""}
           ${a ? `<a class="af-export" href="/api/agents/${encodeURIComponent(a.id)}/export" download>导出 ZIP</a>` : ""}</div>
         <p class="hint">${a?.remote || a?.device_runtime ? "仅云端 Agent 支持导入。" : "最多 1000 个文件、20 MB。上传前请移除密钥和隐私资料。"}
-          ${a ? "仅导出已保存的定义、初始记忆和导入资料，不含授权及运行新增文件。" : ""}</p>
+          ${a ? "导出已保存的基本信息、工作规则、初始记忆和导入资料，不含授权和运行时新增的文件。" : ""}</p>
         <div id="af-import-error" class="error" role="alert" tabindex="-1"></div>
         <div id="af-manifest" hidden></div>
         <div role="status" id="af-status"></div>
@@ -1087,9 +1087,9 @@ function renderAgentEditor(force = false) {
       <div class="field"><label for="af-name">名称</label><input id="af-name" name="name" required minlength="2" value="${esc(x.name)}"></div>
       <div class="field"><label for="af-desc">描述</label>
         <textarea id="af-desc" name="description" rows="3" required minlength="2" maxlength="2000">${esc(x.description)}</textarea>
-        <p class="hint">会出现在 list_members 里，供其他 Agent 判断能不能委托。</p></div>
+        <p class="hint">介绍它负责的工作，帮助同一项目的其他 Agent 判断何时请它协作。</p></div>
       <div class="field"><label for="af-caps">能力</label><input id="af-caps" name="capabilities" value="${esc(x.capabilities.join(", "))}">
-        <p class="hint">逗号分隔。</p></div>
+        <p class="hint">列出它擅长的事，多项用逗号分隔。</p></div>
       <h3>工作文件</h3>
       <div class="af-tools">${["SOUL.md", "AGENTS.md", ...(isNew ? ["MEMORY.md"] : [])].map((file, i) =>
         `<button type="button" class="ghost" aria-pressed="${!i}" data-file="${i}">${file}</button>`).join("")}</div>
@@ -1170,8 +1170,8 @@ function renderAgentEditor(force = false) {
   });
   const runtime = $(".af-runtime", f), panel = $("#af-manifest", f);
   const submit = $('button[type="submit"]', f), status = $("#af-status", f);
-  const labels = { name: "名称", description: "描述", capabilities: "能力", soul: "SOUL.md",
-    instructions: "AGENTS.md", watches: "关注", does: "行动", reports: "汇报", memory: "MEMORY.md" };
+  const labels = { name: "名称", description: "描述", capabilities: "能力", soul: "角色原则 · SOUL.md",
+    instructions: "工作规范 · AGENTS.md", watches: "关注事项", does: "行动方式", reports: "汇报方式", memory: "初始记忆 · MEMORY.md" };
   const values = () => Object.fromEntries(Object.keys(labels).filter(k => f.elements.namedItem(k))
     .map(k => [k, f.elements.namedItem(k).value]));
   const initial = values();
@@ -1217,7 +1217,9 @@ function renderAgentEditor(force = false) {
       const draft = await pickDefinitionPackage(base, btn.id === "af-folder");
       if (!draft || !f.isConnected) return resetPreview();
       const { files, recognized, excluded, conflicts = [] } = draft.manifest;
-      const attachments = files.filter(k => !["agent.json", "soul.md", "agents.md"].includes(k.toLowerCase()));
+      const formFiles = new Set(["agent.json", "soul.md", "agents.md"]);
+      if (isNew) formFiles.add("memory.md");
+      const attachments = files.filter(k => !formFiles.has(k.toLowerCase()));
       runtime.inert = !!a;
       const old = values();
       const incoming = { name: draft.name, description: draft.description, capabilities: draft.capabilities.join(", "),
@@ -1228,32 +1230,58 @@ function renderAgentEditor(force = false) {
       f.classList.add("af-preview");
       panel.hidden = false;
       panel.innerHTML = `<strong tabindex="-1">预览 · ${esc(draft.source)} → ${esc(old.name || "新建 Agent")}</strong>
-        <p class="hint">${a ? "仅应用勾选项，其他内容保留，不删除文件。保存后生效。" : "勾选要填写的定义，附带文件随创建保存。"}技能可能用于共享场合，脚本和依赖不会自动执行。</p>
-        ${!keys.length ? '<p class="hint">没有不同的非空定义，保留当前配置。</p>' : ""}
+        <p class="hint">仅导入勾选项。应用后点击“${a ? "保存" : "创建"}”生效。</p>
+        <div class="af-selection">
+          <label><input type="checkbox" id="af-all">全选</label>
+          <span id="af-count" role="status"></span>
+          <button type="button" class="link" id="af-clear">取消全选</button>
+        </div>
         <div class="af-list">${keys.map(k => `<label><input type="checkbox" data-key="${k}" ${old[k] ? "" : "checked"}>
-          ${old[k] ? "替换" : "填写"} ${labels[k]} · ${esc(incoming[k].slice(0, 80))}${incoming[k].length > 80 ? "…" : ""}</label>`).join("")}</div>
-        <details><summary>附带文件 ${attachments.length} · 同名 ${conflicts.length} · 排除 ${excluded.length}</summary>
-          <div class="af-list">${attachments.map((path,i) => `<label>${a ? `<input type="checkbox" data-index="${i}" ${conflicts.includes(path) ? "" : "checked"}>` : ""}
-            ${conflicts.includes(path) ? "替换" : "新增"} · ${esc(path)} ${esc(recognized[path] || "")}</label>`).join("")}
-          ${excluded.map(path => `<div>已排除 · ${esc(path)}</div>`).join("")}</div></details>
-        ${a ? '<p class="hint">同名文件默认保留。勾选后将覆盖私有文件和快照，包括 MEMORY.md 运行记忆。运行与权限保持不变。</p>' : ""}
+          <span>${labels[k]}</span><small>${old[k] ? "替换" : "新增"}</small></label>`).join("")}</div>
+        ${attachments.length || excluded.length ? `<details><summary>附带文件 ${attachments.length} · 同名 ${conflicts.length} · 排除 ${excluded.length}</summary>
+          <div class="af-list">${attachments.map((path,i) => `<label><input type="checkbox" data-index="${i}" ${conflicts.includes(path) ? "" : "checked"}>
+            <span>${esc(path)}${Object.hasOwn(recognized, path) ? " · " + esc(recognized[path]) : ""}</span>
+            <small>${conflicts.includes(path) ? "替换" : "新增"}</small></label>`).join("")}
+          ${excluded.map(path => `<div>已排除 · ${esc(path)}</div>`).join("")}</div></details>` : ""}
+        ${conflicts.length ? `<p class="hint warn">同名文件默认保留。勾选或全选后，保存将替换同名文件和导出副本${conflicts.some(k => k.toLowerCase() === "memory.md") ? "，包括当前运行记忆" : ""}。</p>` : ""}
+        ${attachments.length ? '<p class="hint">技能可能用于共享场合，脚本和依赖不会自动执行。</p>' : ""}
         <div class="af-tools"><button type="button" id="af-apply">应用到表单</button>
           <button type="button" class="ghost" id="af-cancel">取消导入</button></div>`;
+      const choices = [...panel.querySelectorAll(".af-list input")];
+      const all = $("#af-all", panel), clear = $("#af-clear", panel);
+      const updateSelection = () => {
+        const count = choices.filter(el => el.checked).length;
+        all.checked = count > 0 && count === choices.length;
+        all.indeterminate = count > 0 && count < choices.length;
+        all.disabled = !choices.length;
+        clear.disabled = !count;
+        $("#af-count", panel).textContent = choices.length ? `已选 ${count} / ${choices.length} 项` : "没有可导入的变更";
+        $("#af-apply", panel).disabled = !choices.length;
+        $("#af-import-error", f).textContent = "";
+      };
+      const selectAll = checked => {
+        for (const el of choices) el.checked = checked;
+        updateSelection();
+      };
+      all.onchange = () => selectAll(all.checked);
+      clear.onclick = () => selectAll(false);
+      for (const el of choices) el.onchange = updateSelection;
+      updateSelection();
       $("strong", panel).focus();
       $("#af-cancel", f).onclick = resetPreview;
       $("#af-apply", f).onclick = () => {
         const selected = [...panel.querySelectorAll("[data-index]:checked")].map(el => attachments[el.dataset.index]);
         const overwrite = selected.filter(k => conflicts.includes(k));
         const chosen = [...panel.querySelectorAll("[data-key]:checked")].map(el => el.dataset.key);
-        if (a && !selected.length && !chosen.length) return importError("没有选中变更。请勾选要导入的内容，或取消导入。");
+        if (!selected.length && !chosen.length) return importError("没有选中变更。请勾选要导入的内容，或取消导入。");
         $("#af-import-error", f).textContent = "";
         f.classList.remove("af-preview");
         const before = values();
         for (const k of chosen) f.elements.namedItem(k).value = incoming[k];
-        packageData = { ...draft.packageData, ...(a ? { selected, overwrite } : {}) };
+        packageData = { ...draft.packageData, selected, ...(a ? { overwrite } : {}) };
         runtime.inert = !!a;
         submit.disabled = false;
-        panel.innerHTML = `<p>待保存 · ${esc(draft.source)} · ${chosen.length} 项定义，${a ? selected.length : attachments.length} 个附件</p>
+        panel.innerHTML = `<p>待保存 · ${esc(draft.source)} · ${chosen.length} 项设置，${selected.length} 个附件</p>
           <button type="button" class="ghost" id="af-cancel">撤销导入</button>`;
         const applied = values();
         $("#af-cancel", f).onclick = () => {
@@ -1344,7 +1372,7 @@ function renderAgentEditor(force = false) {
       if (withFiles && body.device_runtime) throw new Error("导入文件需要选择云端运行");
       const payload = a ? { ...packageData } : { ...packageData, agent: body, memory };
       if (a && packageData) {
-        if (!confirm(`保存到「${a.name}」？将替换已修改的定义，覆盖 ${packageData.overwrite.length} 个同名文件，其余文件保留。`)) return;
+        if (!confirm(`保存到「${a.name}」？将保存表单中的修改，覆盖 ${packageData.overwrite.length} 个同名文件，其余文件保留。`)) return;
         const patch = payload.patch = {};
         for (const [key, value] of Object.entries(values())) {
           if (value === initial[key]) continue;

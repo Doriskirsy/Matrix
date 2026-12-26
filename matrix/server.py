@@ -1070,6 +1070,16 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             raise HTTPException(422, "请检查名称、描述、能力和工作规则的格式或长度") from exc
         if body.device_runtime:
             raise HTTPException(400, "文件导入仅支持云端 Agent，请选择云端运行")
+        if "selected" in payload:
+            # 选择式导入的规则和初始记忆取自表单，未勾选的源文件不能落入私有目录。
+            from .agent_package import attachments
+            selected = payload["selected"]
+            allowed = {k for k in attachments(files) if k.lower() != "memory.md"}
+            if not isinstance(selected, list) or not all(isinstance(k, str) and k in allowed for k in selected):
+                raise HTTPException(422, "请选择包内可导入的附带文件")
+            files = {k: files[k] for k in selected}
+            if payload.get("memory"):
+                files["MEMORY.md"] = payload["memory"].encode()
         a = await run_in_threadpool(network.create_agent, **body.model_dump(), actor=user.id, initial_files=files)
         return network.agent_view(a, user.id)
 
