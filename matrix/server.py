@@ -1070,8 +1070,50 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             raise HTTPException(422, "请检查名称、描述、能力和工作规则的格式或长度") from exc
         if body.device_runtime:
             raise HTTPException(400, "文件导入仅支持云端 Agent，请选择云端运行")
+        if "selected" in payload:
+            # 选择式导入的规则和初始记忆取自表单，未勾选的源文件不能落入私有目录。
+            from .agent_package import attachments
+            selected = payload["selected"]
+            allowed = {k for k in attachments(files) if k.lower() != "memory.md"}
+            if not isinstance(selected, list) or not all(isinstance(k, str) and k in allowed for k in selected):
+                raise HTTPException(422, "请选择包内可导入的附带文件")
+            files = {k: files[k] for k in selected}
+            if payload.get("memory"):
+                files["MEMORY.md"] = payload["memory"].encode()
         a = await run_in_threadpool(network.create_agent, **body.model_dump(), actor=user.id, initial_files=files)
         return network.agent_view(a, user.id)
+
+    @app.post("/api/agents/{agent_id}/upload")
+    async def preview_existing_agent(agent_id: str, request: Request, user: Me) -> dict:
+        _, files, manifest, draft = await read_agent_package(request)
+        manifest["conflicts"] = await run_in_threadpool(network.import_agent_files, agent_id, user.id, files)
+        return {**draft, "manifest": manifest}
+
+    @app.post("/api/agents/{agent_id}/import")
+    async def import_existing_agent(agent_id: str, request: Request, user: Me) -> dict:
+        from .agent_package import attachments
+        payload, files, _, _ = await read_agent_package(request)
+        selected, overwrite = payload.get("selected", []), payload.get("overwrite", [])
+        patch = payload.get("patch", {})
+        try:
+            if (not isinstance(patch, dict) or patch.keys() - {"name", "description", "capabilities", "profile"}
+                    or not all(isinstance(v, list) and all(isinstance(k, str) for k in v)
+                               for v in (selected, overwrite))
+                    or set(overwrite) - set(selected) or set(selected) - attachments(files).keys()):
+                raise ValueError
+            fields = AgentPatch.model_validate(patch).model_dump(exclude_unset=True, exclude_none=True)
+            if not selected and not fields:
+                raise ValueError
+        except ValueError as exc:
+            raise HTTPException(422, "请检查选中的文件、名称和规则，至少选择一项") from exc
+        a = await run_in_threadpool(network.import_agent_files, agent_id, user.id,
+                                    {k: files[k] for k in selected}, fields, overwrite)
+        return network.agent_view(a, user.id)
+
+    @app.get("/api/agents/{agent_id}/files")
+    def agent_files(agent_id: str, user: Me, source: str = "", path: str = "") -> JSONResponse:
+        return JSONResponse(network.agent_files(agent_id, user.id, source, path),
+                            headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/agents/{agent_id}/export")
     def export_agent(agent_id: str, user: Me) -> Response:

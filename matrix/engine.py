@@ -739,6 +739,120 @@ class Network:
         if known is not None and workspace not in {w.get("id") for w in known}:
             raise NetworkError(f"设备 {d.name} 的 dsh 里没有这个工作区（先在 dsh 里添加，连接器重连后再选）")
 
+    def import_agent_files(self, agent_id: str, actor: str, files: dict[str, bytes],
+                           fields: dict | None = None, overwrite: tuple | list = ()) -> AgentNode | list[str]:
+        """未传 fields 时只预览冲突。保存时只合并所选附件和定义字段。"""
+        from zipfile import BadZipFile
+        from . import agent_package as package
+
+        with self._lock:
+            a = self.owned_agent(agent_id, actor)
+            if a.owner_id != actor or a.remote or a.device_runtime:
+                raise NetworkError("仅所有者可导入到云端 Agent")
+            home = self.store.root / "agents" / a.id
+            source = package.snapshot_path(self.store.root, a.id)
+            with self._home_lock(a.id):
+                try:
+                    if fields is None:
+                        return package.conflicts(home, source, files)
+                    if fields.keys() - {"profile", "capabilities", "name", "description"}:
+                        raise NetworkError("导入只能更新 Agent 定义和资料")
+                    if "profile" in fields:
+                        fields["profile"] = {**a.profile, **fields["profile"]}
+                    if "capabilities" in fields:
+                        fields["capabilities"] = _clean_caps(fields["capabilities"])
+                    if fields.get("name", a.name) != a.name and self.store.agent_by_name(fields["name"]):
+                        raise NetworkError("Agent 名称已存在，请取消覆盖名称")
+                    meta = {k: fields.get(k, getattr(a, k)) for k in ("name", "description", "capabilities")}
+                    previous = {k: getattr(a, k) for k in fields}
+                    with package.merge_files(home, source, files, set(overwrite), meta, fields.get("profile", a.profile)):
+                        try:
+                            for key, value in fields.items():
+                                setattr(a, key, value)
+                            self.store.save()
+                        except Exception:
+                            for key, value in previous.items():
+                                setattr(a, key, value)
+                            raise
+                except NetworkError:
+                    raise
+                except (OSError, ValueError, BadZipFile) as exc:
+                    raise NetworkError("导入失败，请重新预览并检查同名文件、路径、包大小和存储空间") from exc
+        self.bus.emit("agent.updated", agent=a.to_dict())
+        return a
+
+    def agent_files(self, agent_id: str, actor: str, source: str = "", path: str = "") -> dict:
+        """只有所有者可以浏览。会话和委托还要通过原有的可见性与调用方检查。"""
+        from zipfile import BadZipFile
+        from . import agent_files as browser
+        from .agent_package import snapshot_path
+
+        with self._lock:
+            a = self.visible_agent(agent_id, actor)
+            self._check(a.owner_id == actor, "agent")
+            root = self.store.root
+            rules = {name: a.profile[key].encode() for key, name in
+                     (("instructions", "AGENTS.md"), ("soul", "SOUL.md")) if a.profile.get(key)}
+            notice = ("运行文件保存在外部平台，Matrix 无法读取。" if a.remote else
+                      "运行文件保存在你的设备上，Matrix 无法直接读取。" if a.device_runtime else "")
+            options = {"rules": "已保存的规则", "import": "导入资料"}
+            if not notice:
+                options["home"] = "私有目录"
+                # 列来源时枚举全部；打开具体文件时只核对指定会话或委托。
+                kind, _, ident = source.partition(":")
+                conversations = self.store.conversations
+                tasks = self.store.tasks
+                for conv in (conversations.values() if not source else
+                             [conversations[ident]] if kind == "seat" and ident in conversations else []):
+                    if (a.id in conv.seats and self.can_see_conv(conv, actor) and self.can_watch(a, actor, conv)
+                            and self.sees_process(a, actor, conv) and self.sees_reply_text(a, actor, conv)):
+                        options["seat:" + conv.id] = "对话 · " + (conv.title or "未命名") + " · " + conv.id[-6:]
+                for task in (tasks.values() if not source else
+                             [tasks[ident]] if kind == "task" and ident in tasks else []):
+                    if (task.delegatee_id == a.id and self.can_see_task(task, actor)
+                            and self.can_watch(a, actor, task=task)):
+                        options["task:" + task.id] = "委托 · " + task.id
+            if not source:
+                self._check(not path, "file")
+                return {"sources": options, "notice": notice}
+            self._check(source in options, "file")
+            if source == "rules":
+                if not path:
+                    return {"entries": [{"path": name, "size": len(data)} for name, data in rules.items()]}
+                self._check(path in rules, "file")
+                return browser.preview(rules[path])
+            lock = self._home_lock(a.id)
+            if source not in ("home", "import"):
+                kind, _, ref = source.partition(":")
+                if kind == "seat":
+                    ref += "/" + a.id
+                    folder = self._workdir_of(kind, ref, actor)
+                    base = root / "conversations" / ident
+                    self._check(folder in (base, base / a.id), "file")
+                else:
+                    folder = self.store.task_path(ref)  # 只读，不创建空工作目录
+                unit = self._ckpt_unit(kind, ref)
+        try:
+            if source in ("home", "import"):
+                with lock:
+                    if source == "home":
+                        return browser.directory(root, root / "agents" / a.id, path)
+                    return browser.imported(root, snapshot_path(root, a.id), path)
+            if unit:
+                ck = self.checkpoints.load(unit)
+                files = [f for f in ck.files if browser.allowed(f["path"], True)] if ck else []
+                if not path:
+                    return {"entries": [{"path": f["path"], "size": f["size"]} for f in files[:browser.MAX_ENTRIES]],
+                            "truncated": len(files) > browser.MAX_ENTRIES, "checkpoint": True}
+                item = next((f for f in files if f["path"] == path), None)
+                self._check(item is not None, "file")
+                if not item["stored"] or not self.content.has(item["sha"], item["size"]):
+                    return {"reason": "unavailable"}
+                return browser.read_text(root, self.content.path(item["sha"]))
+            return browser.directory(root, folder, path, output=True)
+        except (OSError, ValueError, KeyError, BadZipFile) as exc:
+            raise NetworkError("unknown file") from exc
+
     def export_agent(self, agent_id: str, actor: str) -> bytes:
         from .agent_package import export_zip, snapshot_path
         with self._lock:
@@ -748,10 +862,10 @@ class Network:
             meta = {"name": a.name, "description": a.description, "capabilities": list(a.capabilities)}
             profile = dict(a.profile)
             source = snapshot_path(self.store.root, a.id)
-        try:
-            return export_zip(source, meta, profile)
-        except (OSError, ValueError) as exc:
-            raise NetworkError("导出失败，请检查资料快照和包大小") from exc
+            try:
+                return export_zip(source, meta, profile)
+            except (OSError, ValueError) as exc:
+                raise NetworkError("导出失败，请检查资料快照和包大小") from exc
 
     def delete_agent(self, agent_id: str, actor: str | None = None) -> None:
         with self._lock:

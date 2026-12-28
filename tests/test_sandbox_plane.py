@@ -142,6 +142,8 @@ def test_round_runs_in_sandbox_with_materials_and_checkpoint(tmp_path: Path):
     assert seen["project"] == "目标"
     assert (tmp_path / "exec") in seen["cwd"].parents
     assert not (tmp_path / chat.seats[a.id].workdir / "report.md").exists()
+    assert net.agent_files(a.id, alice, "seat:" + chat.id)["checkpoint"]
+    assert net.agent_files(a.id, alice, "seat:" + chat.id, "report.md")["text"] == "第 2 版"
     listing = net.workdir_files("seat", f"{chat.id}/{a.id}", actor=alice)
     assert [f["path"] for f in listing["files"]] == ["report.md"]   # 依赖目录不算产物
     path, name = net.workdir_download("seat", f"{chat.id}/{a.id}", "report.md", actor=alice)
@@ -193,6 +195,8 @@ def test_delegation_delivers_checkpoint_files_into_delegator_workdir(tmp_path: P
     net.wait_quiet()
     t_eng = next(t for t in net.store.tasks.values() if t.delegatee_id == eng.id)
     t_help = next(t for t in net.store.tasks.values() if t.delegatee_id == helper.id)
+    assert net.agent_files(eng.id, alice, "task:" + t_eng.id, "pkg/a.py")["text"] == "A = 1"
+    assert "task:" + t_help.id not in net.agent_files(eng.id, alice)["sources"]
     assert got["delegation"] == "实现 pkg"
     assert t_eng.result["files"] == ["docs.md", "pkg/a.py"]
     assert got["lead"] == [f"{t_eng.id}/docs.md", f"{t_eng.id}/pkg/a.py"]   # 孙任务的不在

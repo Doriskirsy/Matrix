@@ -819,6 +819,147 @@ function renderAgentsView() { renderAgents(); renderAgentEditor(); }
 const chatBtn = (hash, label) => `<a class="button ghost sm chat-btn" href="#${esc(hash)}" aria-label="${esc(label)}">
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z"/></svg>对话</a>`;
 
+function openAgentFiles(agent) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "preview agent-files";
+  dlg.setAttribute("aria-labelledby", "files-title");
+  dlg.innerHTML = `<header><h2 id="files-title">${esc(agent.name)} · 文件</h2>
+    <button class="ghost sm" data-refresh>刷新</button><button class="ghost sm" data-close>关闭</button></header>
+    <div class="files-source"><select aria-label="文件来源" disabled></select>
+      <p class="hint" role="status">正在读取文件来源…</p></div>
+    <div class="files-layout">
+      <section class="files-tree" aria-label="目录"></section>
+      <section class="files-reader" aria-label="文件内容">
+        <div class="files-path"><button class="ghost sm" data-back>返回目录</button>
+          <bdi></bdi><small></small></div>
+        <pre tabindex="0" aria-live="polite">从左侧目录选择文件</pre>
+      </section>
+    </div>`;
+  document.body.append(dlg);
+  const select = $("select", dlg), hint = $(".hint", dlg), tree = $(".files-tree", dlg);
+  const title = $("bdi", dlg), size = $("small", dlg), text = $("pre", dlg);
+  const endpoint = "/api/agents/" + encodeURIComponent(agent.id) + "/files";
+  let version = 0, selected = "", notice = "";
+  const fetchFile = path => api(endpoint + "?" + new URLSearchParams({source: select.value, path}));
+  const reset = () => {
+    dlg.classList.remove("reading");
+    title.textContent = size.textContent = "";
+    text.textContent = "从左侧目录选择文件";
+  };
+  async function read(button, entry) {
+    const request = ++version;
+    tree.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    button.setAttribute("aria-current", "true");
+    selected = entry.path;
+    title.textContent = entry.path;
+    size.textContent = fmtSize(entry.size);
+    text.textContent = "加载中…";
+    text.scrollTop = 0;
+    dlg.classList.add("reading");
+    if ($("[data-back]", dlg).offsetWidth) $("[data-back]", dlg).focus();
+    try {
+      const data = await fetchFile(selected);
+      if (!dlg.open || request !== version) return;
+      const reasons = {large: "文件超过 256 KB，无法预览。", binary: "仅支持预览 UTF-8 文本文件。",
+        unavailable: "这份文件没有保存到上次运行的快照中。"};
+      text.textContent = reasons[data.reason] || data.text || "空文件";
+    } catch {
+      if (request === version) text.textContent = "无法读取文件。文件可能已移动或删除，请刷新后重试。";
+    }
+  }
+  function renderTree(entries, expanded) {
+    const root = new Map();
+    for (const entry of entries) {
+      let children = root;
+      const parts = entry.path.split("/");
+      parts.forEach((name, index) => {
+        if (!children.has(name)) children.set(name, {name, children: new Map()});
+        const node = children.get(name);
+        if (index === parts.length - 1 && !entry.directory) node.file = entry;
+        children = node.children;
+      });
+    }
+    let active;
+    function append(parent, children, prefix) {
+      const nodes = [...children.values()].sort((a, b) =>
+        Number(!!a.file) - Number(!!b.file) || a.name.localeCompare(b.name, "zh-CN", {numeric: true}));
+      for (const {name, file, children} of nodes) {
+        const path = prefix + name;
+        if (file) {
+          const btn = document.createElement("button");
+          btn.innerHTML = fileIcon(fileExt(name)) + "<bdi></bdi>";
+          $("bdi", btn).textContent = name;
+          btn.onclick = () => read(btn, file);
+          parent.append(btn);
+          if (path === selected) active = btn;
+        } else {
+          const dir = document.createElement("details");
+          dir.dataset.path = path;
+          dir.innerHTML = `<summary><span class="file-ico folder">${ICON.folder}</span><bdi></bdi></summary><div></div>`;
+          $("bdi", dir).textContent = name;
+          const sub = $("div", dir);
+          if (!children.size) sub.textContent = "空文件夹";
+          const fill = () => {
+            if (dir.open && !sub.childElementCount) append(sub, children, path + "/");
+          };
+          dir.ontoggle = fill;
+          parent.append(dir);
+          if (expanded.has(path) || selected.startsWith(path + "/")) { dir.open = true; fill(); }
+        }
+      }
+    }
+    append(tree, root, "");
+    if (active) { active.scrollIntoView({block: "nearest"}); active.click(); }
+    else if (selected) { selected = ""; text.textContent = "文件已不在当前目录，请重新选择。"; }
+  }
+  async function load(refresh) {
+    const request = ++version;
+    const expanded = new Set([...tree.querySelectorAll("details[open]")].map(el => el.dataset.path));
+    if (!refresh) { selected = ""; expanded.clear(); }
+    hint.textContent = "正在读取文件来源…";
+    reset();
+    select.disabled = true;
+    tree.textContent = "正在加载目录…";
+    try {
+      if (refresh) {
+        const data = await api(endpoint);
+        if (!dlg.open || request !== version) return;
+        const previous = select.value;
+        notice = data.notice;
+        select.replaceChildren(...Object.entries(data.sources).map(([id, label]) => new Option(label, id)));
+        select.value = Object.hasOwn(data.sources, previous) ? previous : data.sources.home ? "home" : "rules";
+        if (select.value !== previous) { selected = ""; expanded.clear(); }
+      }
+      const data = await fetchFile("");
+      if (!dlg.open || request !== version) return;
+      const notes = {home: "云端私有目录，包含导入的原文件和运行后写回的内容。当前规则请看“已保存的规则”。",
+        rules: "来自编辑页已保存的工作规则，按文件名展示。这里不读取运行目录。",
+        import: "导入时保存的附件和初始记忆，不包含运行后写入的内容。"};
+      hint.textContent = [notice, notes[select.value] || (data.checkpoint ? "上次运行结束时保存的产物。" : "这次对话或委托的云端产物。"),
+        data.truncated ? "仅显示前 3000 项。" : ""].filter(Boolean).join(" ");
+      tree.textContent = data.entries.length ? "" : "这里还没有文件，可切换上方的文件来源。";
+      select.disabled = false;
+      renderTree(data.entries, expanded);
+    } catch {
+      if (request !== version) return;
+      hint.textContent = "无法加载目录，请刷新重试。";
+      tree.replaceChildren();
+      select.disabled = !select.options.length;
+    }
+  }
+  select.onchange = () => load(false);
+  $("[data-refresh]", dlg).onclick = () => load(true);
+  $("[data-back]", dlg).onclick = () => {
+    dlg.classList.remove("reading");
+    tree.querySelector("[aria-current]")?.focus();
+  };
+  $("[data-close]", dlg).onclick = () => dlg.close();
+  dlg.onkeydown = e => { if (e.key === "Escape") e.stopPropagation(); };
+  dlg.onclose = () => { version++; dlg.remove(); };
+  dlg.showModal();
+  load(true);
+}
+
 function renderAgents() {
   // 卡片主体选中编辑；底部“对话”按钮直接打开私聊。按钮不能嵌套，所以“对话”是卡片里的另一个按钮。
   // 自己的在前；别人的只出现在和你同在的共享项目里，只能看名片
@@ -826,7 +967,7 @@ function renderAgents() {
   $("#agent-list").innerHTML = list.map((a) => `
     <li class="${S.agentSel === a.id ? "selected" : ""}"><div class="card">
       <button type="button" class="card-main" data-id="${esc(a.id)}" aria-label="编辑 ${esc(a.name)}">
-        <div class="card-head">${avatar(a.name)}<span class="name">${esc(a.name)}</span>${pill(a.status)}</div>
+        <div class="card-head">${avatar(a.name)}<span class="name">${esc(a.name)}</span>${a.mine ? '<span class="hint">编辑</span>' : ""}${pill(a.status)}</div>
         <p class="card-desc">${esc(a.description)}</p>
         <div class="card-meta">${tags(a.authority)}${modelTag(a)}</div>
       </button>
@@ -834,8 +975,11 @@ function renderAgents() {
         : a.remote ? `<span class="muted" title="在外部平台上运行">${esc(a.remote.platform_name || "外部平台")}</span>`
         : a.device_runtime ? `<span class="muted" title="在我的电脑上运行">${a.device_online ? esc(a.harness ? harnessLabel(a.harness) : "我的电脑") : "设备离线"}</span>`
         : '<span class="muted">云侧运行</span>'}</span>
+        ${a.owner_id === S.me?.id ? `<button type="button" class="ghost sm" data-files="${esc(a.id)}" aria-label="查看 ${esc(a.name)} 的文件">文件</button>` : ""}
         ${!a.mine && !a.public ? '<span class="muted">共享项目里协作</span>' : a.chat_enabled ? chatBtn(`dm-${a.id}`, `和 ${a.name} 私聊`) : '<span class="muted">不开放私聊</span>'}</div>
     </div></li>`).join("") || '<li class="empty">还没有 Agent。点“新建 Agent”创建一个。</li>';
+  $("#agent-list").querySelectorAll("[data-files]").forEach(b =>
+    b.onclick = () => openAgentFiles(agent(b.dataset.files)));
   $("#agent-list").querySelectorAll(".card-main").forEach((b) =>
     b.addEventListener("click", () => { S.agentSel = b.dataset.id; S.agentNew = false; renderAgents(); renderAgentEditor(true); }));
 }
@@ -1070,28 +1214,39 @@ function renderAgentEditor(force = false) {
   if (a && !a.mine) { renderAgentReadonly(box, a); return; }
   const x = a || { name: "", description: "", capabilities: [], authority: ["web.research", "connector.use"], chat_enabled: true };
   const { form: f, kept } = fillEditor(box, `<h2 class="panel-title">${a ? esc(a.name) : "新建 Agent"}</h2>
-    <p class="muted">${a ? "修改后点击保存生效。" : "定义它能做什么，以及最多能被授予哪些权限。"}</p>
+    <p class="muted">${a ? "修改后点击保存生效。" : "介绍它的职责，并设置它能使用的权限。"}</p>
     <form class="editor" id="agent-form">
-      ${isNew ? `<div class="field"><div class="actions">
-        <button type="button" class="ghost" id="af-zip">导入 ZIP</button>
-        <button type="button" class="ghost" id="af-folder">导入文件夹</button></div>
-        <p class="hint">支持任意目录，最多 1000 个文件、20 MB。文件随云端 Agent 保存，导入将替换下方定义。请先移除密钥和隐私资料。</p>
-        <details id="af-manifest" hidden><summary></summary>
-          <p class="hint">请检查文件。skills/ 下的内容可在共享场合使用。MCP、依赖和脚本不会自动启用或执行。</p>
-          <pre></pre></details></div>` : ""}
+      ${isNew || a.owner_id === S.me?.id ? `<section class="af-package">
+        <div class="af-tools"><strong>Agent 文件包</strong>
+          ${!a?.remote && !a?.device_runtime ? `<button type="button" class="ghost" id="af-zip">导入 ZIP</button>
+          <button type="button" class="ghost" id="af-folder">导入文件夹</button>` : ""}
+          ${a ? `<a class="af-export" href="/api/agents/${encodeURIComponent(a.id)}/export" download>导出 ZIP</a>` : ""}</div>
+        <p class="hint">${a?.remote || a?.device_runtime ? "仅云端 Agent 支持导入。" : "最多 1000 个文件、20 MB。上传前请移除密钥和隐私资料。"}
+          ${a ? "导出已保存的基本信息、工作规则、初始记忆和导入资料，不含授权和运行时新增的文件。" : ""}</p>
+        <div id="af-import-error" class="error" role="alert" tabindex="-1"></div>
+        <div id="af-manifest" hidden></div>
+        <div role="status" id="af-status"></div>
+      </section>` : '<p class="hint">仅所有者可导入或导出文件包。</p>'}
+      <h3>基本信息</h3>
       <div class="field"><label for="af-name">名称</label><input id="af-name" name="name" required minlength="2" value="${esc(x.name)}"></div>
       <div class="field"><label for="af-desc">描述</label>
         <textarea id="af-desc" name="description" rows="3" required minlength="2" maxlength="2000">${esc(x.description)}</textarea>
-        <p class="hint">会出现在 list_members 里，供其他 Agent 判断能不能委托。</p></div>
-      ${[["soul", "角色与工作原则（SOUL.md）"], ["instructions", "工作规范（AGENTS.md）"], ["watches", "关注哪些信息"], ["does", "采取哪些行动"], ["reports", "如何汇报"]].map(([key, title]) =>
-        `<div class="field"><label for="af-${key}">${title}</label>
-        <textarea id="af-${key}" name="${key}" rows="${key === "soul" ? 5 : 2}" maxlength="${["soul", "instructions"].includes(key) ? 16000 : 2000}">${esc(x.profile?.[key] || "")}</textarea></div>`).join("")}
-      ${isNew ? `<div class="field"><label for="af-memory">初始记忆（MEMORY.md）</label>
-        <textarea id="af-memory" name="memory" rows="3"></textarea>
-        <p class="hint">可选，仅云端。会随定义导出，请勿填写密钥。创建后由 Agent 在私有目录维护运行记忆。</p></div>` : ""}
-      <p class="hint">工作规则会发给模型，不会自动开启监控或定时任务。请勿填写密钥。</p>
+        <p class="hint">介绍它负责的工作，帮助同一项目的其他 Agent 判断何时请它协作。</p></div>
       <div class="field"><label for="af-caps">能力</label><input id="af-caps" name="capabilities" value="${esc(x.capabilities.join(", "))}">
-        <p class="hint">逗号分隔。</p></div>
+        <p class="hint">列出它擅长的事，多项用逗号分隔。</p></div>
+      <h3>工作文件 ${a && a.owner_id === S.me?.id ? '<button type="button" class="link" id="af-view-files">查看文件</button>' : ""}</h3>
+      <div class="af-tools">${["SOUL.md", "AGENTS.md", ...(isNew ? ["MEMORY.md"] : [])].map((file, i) =>
+        `<button type="button" class="ghost" aria-pressed="${!i}" data-file="${i}">${file}</button>`).join("")}</div>
+      ${[["soul", "角色与工作原则"], ["instructions", "工作规范"], ...(isNew ? [["memory", "初始记忆 · 仅云端，创建后由 Agent 维护"]] : [])].map(([key, title], i) =>
+        `<div class="field af-file" ${i ? "hidden" : ""}><label for="af-${key}">${title}</label>
+        <textarea id="af-${key}" name="${key}" rows="8" ${key === "memory" ? "" : 'maxlength="16000"'}>${esc(x.profile?.[key] || "")}</textarea></div>`).join("")}
+      <p class="hint">工作规则会发送给模型，初始记忆会随包导出。请勿填写密钥。</p>
+      <details class="af-behavior"><summary>行为说明 · 关注、行动与汇报</summary>
+      ${[["watches", "关注哪些信息"], ["does", "采取哪些行动"], ["reports", "如何汇报"]].map(([key, title]) =>
+        `<div class="field"><label for="af-${key}">${title}</label>
+        <textarea id="af-${key}" name="${key}" rows="2" maxlength="2000">${esc(x.profile?.[key] || "")}</textarea></div>`).join("")}
+      <p class="hint">不会自动开启监控或定时任务。</p></details>
+      <details class="af-runtime"><summary>运行与权限 · 模型、设备和授权</summary><div>
       <fieldset class="checks"><legend>自身权限 · 委托只能在此之内再收窄</legend>${authorityBoxes(x.authority)}</fieldset>
       ${a && a.runtime_capabilities ? `<div class="field"><label>它跑的地方实际能做到的</label>
         <div class="card-meta">${Object.entries(a.runtime_capabilities.enforcement).map(([k, v]) =>
@@ -1137,8 +1292,9 @@ function renderAgentEditor(force = false) {
       ${a ? (S.me?.assistant_id === a.id
         ? '<p class="hint"><span class="tag ok">你的助理</span> 它在项目里时，项目会话里没 @ 任何人的消息由它回答。它不会自己进项目：要它在，就把它加进项目。</p>'
         : a.public_status ? "" : '<p class="hint"><button type="button" class="link" id="af-assistant">设为我的助理</button> · 它在项目里时，项目会话里没 @ 任何人的消息由它回答。</p>') : ""}
-      ${a && a.owner_id === S.me?.id ? `<p class="hint"><a href="/api/agents/${encodeURIComponent(a.id)}/export" download>导出 ZIP</a> · 包含已保存的定义、初始记忆和原始导入资料，不含运行中新增的文件和授权。分享前请检查内容。</p>` : ""}
+
       <p class="hint">它只为你工作。要和别人协作，把它带进共享项目：别人可以在那里 @ 它，但它仍然以你的名义、用你的资源运行，工作区外的操作由你审批。</p>
+      </div></details>
       <p class="error" role="alert"></p>
       <div class="actions"><button type="submit">${a ? "保存" : "创建"}</button>
         ${a ? `${a.chat_enabled ? '<button type="button" class="ghost" id="af-chat">私聊</button>' : ""}<button type="button" class="danger" id="af-del">删除</button>` : ""}</div>
@@ -1151,36 +1307,142 @@ function renderAgentEditor(force = false) {
   if (a?.remote) bindRemoteSection(a);
   if (a && $("#af-public")) bindPublicSection(a);
   if (kept) return;  // 表单留着没动，上面的监听都还在
-  let packageData = null;
-  if (isNew) {
-    for (const id of ["af-zip", "af-folder"]) {
-      $("#" + id, f).onclick = async () => {
-        try {
-          const draft = await pickDefinitionPackage("/api/agents", id === "af-folder");
-          if (!draft || !f.isConnected) return;
-          packageData = draft.packageData;
-          const { files, recognized, excluded } = draft.manifest;
-          const panel = $("#af-manifest", f);
-          panel.hidden = false;
-          panel.open = true;
-          $("summary", panel).textContent = `将导入 ${files.length} 个文件 · 已识别 ${Object.keys(recognized).length} 项 · 排除 ${excluded.length} 项`;
-          $("pre", panel).textContent = [
-            ...Object.entries(recognized).map(([path, kind]) => kind + " · " + path),
-            ...excluded.map((path) => "已排除 · " + path),
-            ...files.filter((path) => !Object.hasOwn(recognized, path)).map((path) => "文件 · " + path),
-          ].join("\n");
-          f.dataset.dirty = "1";
-          f.memory.value = draft.memory;
-          f.name.value = draft.name;
-          f.description.value = draft.description;
-          f.capabilities.value = draft.capabilities.join(", ");
-          for (const [key, value] of Object.entries(draft.profile)) f.elements.namedItem(key).value = value;
-          $(".error", f).textContent = "";
-          f.name.focus();
-        } catch (err) { $(".error", f).textContent = err.message; }
+  $("#af-view-files", f)?.addEventListener("click", () => openAgentFiles(a));
+  const fileButtons = [...f.querySelectorAll("[data-file]")];
+  fileButtons.forEach((btn, i) => btn.onclick = () => {
+    fileButtons.forEach((b, j) => b.setAttribute("aria-pressed", String(i === j)));
+    f.querySelectorAll(".af-file").forEach((field, j) => { field.hidden = i !== j; });
+  });
+  const runtime = $(".af-runtime", f), panel = $("#af-manifest", f);
+  const submit = $('button[type="submit"]', f), status = $("#af-status", f);
+  const labels = { name: "名称", description: "描述", capabilities: "能力", soul: "角色原则 · SOUL.md",
+    instructions: "工作规范 · AGENTS.md", watches: "关注事项", does: "行动方式", reports: "汇报方式", memory: "初始记忆 · MEMORY.md" };
+  const values = () => Object.fromEntries(Object.keys(labels).filter(k => f.elements.namedItem(k))
+    .map(k => [k, f.elements.namedItem(k).value]));
+  const initial = values();
+  f.addEventListener("invalid", e => {
+    const details = e.target.closest("details");
+    if (details) details.open = true;
+  }, true);
+  f.addEventListener("input", () => { if (status) status.textContent = ""; });
+  let packageData = null, runtimeEdited = false, wasDirty = "";
+  runtime.addEventListener("input", () => { runtimeEdited = true; });
+  $(".af-export", f)?.addEventListener("click", e => {
+    if (f.dataset.dirty && !confirm("当前有未保存内容，仅导出上次保存的版本？")) e.preventDefault();
+  });
+  const importError = message => {
+    const error = $("#af-import-error", f);
+    error.textContent = message;
+    error.focus();
+  };
+  const base = a ? `/api/agents/${a.id}` : "/api/agents";
+  const pickers = [...f.querySelectorAll("#af-zip, #af-folder")];
+  const resetPreview = () => {
+    f.classList.remove("af-preview");
+    panel.hidden = true;
+    panel.replaceChildren();
+    submit.disabled = false;
+    runtime.inert = false;
+    $("#af-import-error", f).textContent = "";
+    packageData = null;
+    if (!runtimeEdited && JSON.stringify(values()) === JSON.stringify(initial)) f.dataset.dirty = wasDirty;
+    status.textContent = "";
+    pickers.forEach(b => { b.disabled = false; });
+    pickers[0].focus();
+  };
+  for (const btn of pickers) btn.onclick = async () => {
+    if (a && runtimeEdited) return importError("请先保存运行与权限的修改，再导入文件包。");
+    $("#af-import-error", f).textContent = "";
+    pickers.forEach(b => { b.disabled = true; });
+    submit.disabled = true;
+    wasDirty = f.dataset.dirty || "";
+    f.dataset.dirty = "1";
+    status.textContent = "等待选择或正在检查文件…";
+    try {
+      const draft = await pickDefinitionPackage(base, btn.id === "af-folder");
+      if (!draft || !f.isConnected) return resetPreview();
+      const { files, recognized, excluded, conflicts = [] } = draft.manifest;
+      const formFiles = new Set(["agent.json", "soul.md", "agents.md"]);
+      if (isNew) formFiles.add("memory.md");
+      const attachments = files.filter(k => !formFiles.has(k.toLowerCase()));
+      runtime.inert = !!a;
+      const old = values();
+      const incoming = { name: draft.name, description: draft.description, capabilities: draft.capabilities.join(", "),
+        ...draft.profile, ...(isNew ? { memory: draft.memory } : {}) };
+      const keys = Object.keys(incoming).filter(k => incoming[k] && incoming[k] !== old[k]
+        && !(k === "name" && old.name && !files.some(path => path.toLowerCase() === "agent.json")));
+      status.textContent = "";
+      f.classList.add("af-preview");
+      panel.hidden = false;
+      panel.innerHTML = `<strong tabindex="-1">预览 · ${esc(draft.source)} → ${esc(old.name || "新建 Agent")}</strong>
+        <p class="hint">仅导入勾选项。应用后点击“${a ? "保存" : "创建"}”生效。</p>
+        <div class="af-selection">
+          <label><input type="checkbox" id="af-all">全选</label>
+          <span id="af-count" role="status"></span>
+          <button type="button" class="link" id="af-clear">取消全选</button>
+        </div>
+        <div class="af-list">${keys.map(k => `<label><input type="checkbox" data-key="${k}" ${old[k] ? "" : "checked"}>
+          <span>${labels[k]}</span><small>${old[k] ? "替换" : "新增"}</small></label>`).join("")}</div>
+        ${attachments.length || excluded.length ? `<details><summary>附带文件 ${attachments.length} · 同名 ${conflicts.length} · 排除 ${excluded.length}</summary>
+          <div class="af-list">${attachments.map((path,i) => `<label><input type="checkbox" data-index="${i}" ${conflicts.includes(path) ? "" : "checked"}>
+            <span>${esc(path)}${Object.hasOwn(recognized, path) ? " · " + esc(recognized[path]) : ""}</span>
+            <small>${conflicts.includes(path) ? "替换" : "新增"}</small></label>`).join("")}
+          ${excluded.map(path => `<div>已排除 · ${esc(path)}</div>`).join("")}</div></details>` : ""}
+        ${conflicts.length ? `<p class="hint warn">同名文件默认保留。勾选或全选后，保存将替换同名文件和导出副本${conflicts.some(k => k.toLowerCase() === "memory.md") ? "，包括当前运行记忆" : ""}。</p>` : ""}
+        ${attachments.length ? '<p class="hint">技能可能用于共享场合，脚本和依赖不会自动执行。</p>' : ""}
+        <div class="af-tools"><button type="button" id="af-apply">应用到表单</button>
+          <button type="button" class="ghost" id="af-cancel">取消导入</button></div>`;
+      const choices = [...panel.querySelectorAll(".af-list input")];
+      const all = $("#af-all", panel), clear = $("#af-clear", panel);
+      const updateSelection = () => {
+        const count = choices.filter(el => el.checked).length;
+        all.checked = count > 0 && count === choices.length;
+        all.indeterminate = count > 0 && count < choices.length;
+        all.disabled = !choices.length;
+        clear.disabled = !count;
+        $("#af-count", panel).textContent = choices.length ? `已选 ${count} / ${choices.length} 项` : "没有可导入的变更";
+        $("#af-apply", panel).disabled = !choices.length;
+        $("#af-import-error", f).textContent = "";
       };
+      const selectAll = checked => {
+        for (const el of choices) el.checked = checked;
+        updateSelection();
+      };
+      all.onchange = () => selectAll(all.checked);
+      clear.onclick = () => selectAll(false);
+      for (const el of choices) el.onchange = updateSelection;
+      updateSelection();
+      $("strong", panel).focus();
+      $("#af-cancel", f).onclick = resetPreview;
+      $("#af-apply", f).onclick = () => {
+        const selected = [...panel.querySelectorAll("[data-index]:checked")].map(el => attachments[el.dataset.index]);
+        const overwrite = selected.filter(k => conflicts.includes(k));
+        const chosen = [...panel.querySelectorAll("[data-key]:checked")].map(el => el.dataset.key);
+        if (!selected.length && !chosen.length) return importError("没有选中变更。请勾选要导入的内容，或取消导入。");
+        $("#af-import-error", f).textContent = "";
+        f.classList.remove("af-preview");
+        const before = values();
+        for (const k of chosen) f.elements.namedItem(k).value = incoming[k];
+        packageData = { ...draft.packageData, selected, ...(a ? { overwrite } : {}) };
+        runtime.inert = !!a;
+        submit.disabled = false;
+        panel.innerHTML = `<p>待保存 · ${esc(draft.source)} · ${chosen.length} 项设置，${selected.length} 个附件</p>
+          <button type="button" class="ghost" id="af-cancel">撤销导入</button>`;
+        const applied = values();
+        $("#af-cancel", f).onclick = () => {
+          for (const k of chosen) if (f.elements.namedItem(k).value === applied[k]) f.elements.namedItem(k).value = before[k];
+          resetPreview();
+        };
+        if (chosen.includes("instructions")) fileButtons[1].click();
+        $("#af-cancel", f).focus();
+      };
+    } catch (err) { resetPreview(); importError(err.message); }
+  };
+  f.addEventListener("keydown", e => {
+    if (e.key === "Escape" && f.classList.contains("af-preview")) {
+      e.stopPropagation(); e.preventDefault(); resetPreview();
     }
-  }
+  });
   // 启用预置模型时：云侧只能选预置模型，端侧（用户自己的 harness）仍然自由填写
   const usePreset = () => !!f.model_preset && !f.device_runtime.value;
   const syncModelFields = () => {
@@ -1226,6 +1488,7 @@ function renderAgentEditor(force = false) {
   if (a?.remote) [...f.querySelectorAll("fieldset.model")].slice(0, 2).forEach((x) => { x.hidden = true; });
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (submit.disabled) return;
     const body = {
       name: f.name.value.trim(), description: f.description.value.trim(),
       profile: Object.fromEntries(["soul", "instructions", "watches", "does", "reports"].map((k) => [k, f.elements.namedItem(k).value.trim()])),
@@ -1252,13 +1515,39 @@ function renderAgentEditor(force = false) {
       const memory = isNew ? f.memory.value : "";
       const withFiles = packageData || memory;
       if (withFiles && body.device_runtime) throw new Error("导入文件需要选择云端运行");
+      const payload = a ? { ...packageData } : { ...packageData, agent: body, memory };
+      if (a && packageData) {
+        if (!confirm(`保存到「${a.name}」？将保存表单中的修改，覆盖 ${packageData.overwrite.length} 个同名文件，其余文件保留。`)) return;
+        const patch = payload.patch = {};
+        for (const [key, value] of Object.entries(values())) {
+          if (value === initial[key]) continue;
+          if (Object.hasOwn(body.profile, key)) (patch.profile ??= {})[key] = body.profile[key];
+          else patch[key] = body[key];
+        }
+      }
+      submit.disabled = true;
+      f.inert = true;
       const r = withFiles
-        ? await api("/api/agents/import", { method: "POST", body: { ...packageData, agent: body, memory }, timeoutMs: 300000 })
-        : await api(a ? `/api/agents/${a.id}` : "/api/agents", { method: a ? "PATCH" : "POST", body });
+        ? await api(base + "/import", { method: "POST", body: payload, timeoutMs: 300000 })
+        : await api(base, { method: a ? "PATCH" : "POST", body });
       S.agentSel = r.id; S.agentNew = false;
-      f.dataset.key = "";  // 保存成功：下一次重绘用服务端的新值重画
-      await reload();
-    } catch (err) { $(".error", f).textContent = err.message; }
+      f.dataset.key = "";
+      try {
+        await reload();
+      } catch {
+        f.inert = false;
+        $(".error", f).textContent = "已保存，但刷新失败。请重新加载页面查看最新内容。";
+        $(".error", f).scrollIntoView({block: "center"});
+        return;
+      }
+      const saved = $("#af-status");
+      if (saved && S.agentSel === r.id) { saved.textContent = packageData ? "文件包已保存" : "已保存"; box.scrollTop = 0; }
+    } catch (err) {
+      f.inert = false;
+      submit.disabled = false;
+      if (packageData) importError(err.message);
+      else { $(".error", f).textContent = err.message; $(".error", f).scrollIntoView({block: "center"}); }
+    }
   });
   $("#af-del")?.addEventListener("click", async () => {
     if (!confirm(`删除 ${a.name}？它会从所有项目中移除。`)) return;
@@ -5107,12 +5396,13 @@ function pickDefinitionPackage(base, folder) {
   return new Promise((resolve, reject) => {
     const inp = document.createElement("input");
     inp.type = "file";
-    if (folder) inp.webkitdirectory = true; else inp.accept = base === "/api/agents" ? ".zip,application/zip" : ".zip,.skill,application/zip";
+    inp.oncancel = () => resolve(null);
+    if (folder) inp.webkitdirectory = true; else inp.accept = base.startsWith("/api/agents") ? ".zip,application/zip" : ".zip,.skill,application/zip";
     inp.addEventListener("change", async () => {
       const files = [...inp.files];
       if (!files.length) return resolve(null);
       try {
-        const isAgent = base === "/api/agents";
+        const isAgent = base.startsWith("/api/agents");
         if (isAgent && (files.length > 1000 || files.reduce((sum, file) => sum + file.size, 0) > 20_000_000)) {
           throw new Error("Agent 包最多 1000 个文件、20 MB");
         }
@@ -5129,6 +5419,7 @@ function pickDefinitionPackage(base, folder) {
             : { zip: await encode(files[0]) };
           res = await api(base + "/upload", { method: "POST", body: packageData, timeoutMs: 300000 });
           res.packageData = packageData;
+          res.source = folder ? files[0].webkitRelativePath.split("/")[0] : files[0].name;
         } else if (folder) {
           const body = { files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) };
           res = await api(`${base}/upload`, { method: "POST", body, timeoutMs: 300000 });
