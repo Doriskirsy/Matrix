@@ -342,7 +342,7 @@ def test_agent_export_roundtrip(tmp_path):
     data = c.get(url + "/export").raise_for_status().content
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         assert "private.txt" not in z.namelist()
-        assert z.read("MEMORY.md").decode() == "初始偏好"
+        assert z.read("MEMORY.md").decode() == "运行中的记忆"
         assert z.read("docs/notes") == b"original"
         assert "authority" not in json.loads(z.read("agent.json"))
         assert "owner_id" not in json.loads(z.read("agent.json"))
@@ -350,7 +350,7 @@ def test_agent_export_roundtrip(tmp_path):
     assert draft["profile"]["soul"] == "新角色" and draft["profile"]["instructions"] == "新规范"
     assert draft["manifest"]["recognized"]["mcp.json"] == "MCP"
     assert draft["manifest"]["recognized"]["skills/a/SKILL.md"] == "技能"
-    assert draft["memory"] == "初始偏好"
+    assert draft["memory"] == "运行中的记忆"
     body = {"agent": {"name": "新助手", "description": "工作助手"}, "memory": "新偏好"}
     new = c.post("/api/agents/import", json=body).raise_for_status().json()
     assert (net.agent_home(new["id"]) / "MEMORY.md").read_text(encoding="utf8") == "新偏好"
@@ -390,6 +390,9 @@ def test_import_into_existing_agent(tmp_path, monkeypatch):
     assert result["profile"]["instructions"] == "new" and result["profile"]["soul"] == "保留角色"
     assert (home / "MEMORY.md").read_bytes() == b"runtime"
     assert (home / "docs/file").read_bytes() == b"doc"
+    assert (home / "AGENTS.md").read_bytes() == b"new"
+    assert (home / "SOUL.md").read_bytes() == "保留角色".encode()
+    c.put(url + "/files", json={"path": "docs/file", "original": "doc", "text": "edited"}).raise_for_status()
     assert c.post(url + "/import", json=body).is_error
     data = c.get(url + "/export").raise_for_status().content
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -411,7 +414,7 @@ def test_import_into_existing_agent(tmp_path, monkeypatch):
     assert (home / "MEMORY.md").read_bytes() == b"initial"
     assert (home / "private").read_bytes() == b"secret"
     with zipfile.ZipFile(io.BytesIO(c.get(url + "/export").content)) as archive:
-        assert archive.read("MEMORY.md") == b"initial" and archive.read("docs/file") == b"doc"
+        assert archive.read("MEMORY.md") == b"initial" and archive.read("docs/file") == b"edited"
 
 
 def test_create_agent_with_selected_attachments(tmp_path):
@@ -437,7 +440,7 @@ def test_create_agent_with_selected_attachments(tmp_path):
 
 
 def test_agent_file_browser(tmp_path):
-    """不变量 13、22、27：每次查看按所有者与会话权限核对，文件与导入快照分离。"""
+    """不变量 13、22、27：每次查看按所有者与会话权限核对，私有目录为唯一文件来源。"""
     import base64
 
     net = Network(ScriptedRuntime(scenario_handler), tmp_path)
@@ -471,9 +474,9 @@ def test_agent_file_browser(tmp_path):
     def get(source, path=""):
         return c.get(url, params={"source": source, "path": path})
 
-    assert get("rules", "AGENTS.md").json()["text"] == "保存的规则"
+    assert get("home", "AGENTS.md").json()["text"] == "保存的规则"
     assert get("home", "MEMORY.md").json()["text"] == "runtime"
-    assert get("import", "MEMORY.md").json()["text"] == "original"
+    assert get("import", "MEMORY.md").status_code == 404
     assert get("home", "docs/中文.txt").json()["text"] == "<img onerror=alert(1)>"
     assert get("home", "zero").json()["text"] == ""
     assert get("home", "big").json()["reason"] == "large"
@@ -509,3 +512,72 @@ def test_agent_file_browser(tmp_path):
     node.device_runtime = None
     node.remote = {"platform": "sample"}
     assert "外部平台" in c.get(url).json()["notice"] and get("home").status_code == 404
+
+
+def test_private_file_edits(tmp_path):
+    import io
+    import zipfile
+    from matrix.protocol import _identity
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    a = c.post("/api/agents", json={"name": "双向", "description": "编辑",
+               "profile": {"soul": "初版", "instructions": "规范"}}).raise_for_status().json()
+    aid = a["id"]
+    url = "/api/agents/" + aid
+    home = net.agent_home(aid)
+    edit = {"path": "SOUL.md", "original": "初版", "text": "文件编辑"}
+    other = TestClient(create_app(net))
+    login(other, "other@example.org")
+    assert other.put(url + "/files", json=edit).is_error
+    assert c.put(url + "/files", json=edit).raise_for_status().json()["profile"]["soul"] == "文件编辑"
+    assert c.put(url + "/files", json=edit).is_error
+    assert any("文件编辑" in line for line in _identity(net.store.agents[aid]))
+    assert c.patch(url, json={"profile": {"soul": "冲突"}, "profile_base": {"soul": "初版"}}).is_error
+    c.patch(url, json={"profile": {"instructions": "卡片编辑"}, "profile_base": {"instructions": "规范"}}).raise_for_status()
+    assert (home / "AGENTS.md").read_bytes() == "卡片编辑".encode()
+    assert "soul" not in net.store.agents[aid].persist()["profile"]
+    assert "package_paths" not in net.store.agents[aid].to_dict()
+    (home / "raw").write_bytes(b"a\0b")
+    (home / "hard").hardlink_to(home / "raw")
+    for path in ("../x", "hard", ".env", "missing", "raw"):
+        assert c.put(url + "/files", json=dict(edit, path=path)).is_error
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    with zipfile.ZipFile(io.BytesIO(c.get(url + "/export").raise_for_status().content)) as z:
+        assert z.read("SOUL.md").decode() == "文件编辑"
+        assert z.read("AGENTS.md").decode() == "卡片编辑"
+    node = net.store.agents[aid]
+    node.device_runtime = "device"
+    assert c.put(url + "/files", json=dict(edit, original="文件编辑")).is_error
+
+
+def test_legacy_private_files(tmp_path):
+    import zipfile
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    aid = c.post("/api/agents", json={"name": "迁移", "description": "保留旧版",
+                 "profile": {"soul": "卡片新版", "instructions": "仅卡片"}}).raise_for_status().json()["id"]
+    home = net.agent_home(aid)
+    (home / "SOUL.md").write_bytes(b"legacy")
+    (home / "AGENTS.md").unlink()
+    (home / "note").write_bytes(b"edited")
+    archive = tmp_path / "agent-packages" / (aid + ".zip")
+    archive.parent.mkdir(exist_ok=True)
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("note", b"old")
+        z.writestr("missing", b"recover")
+    net.store.agents[aid].package_paths = None
+    net.store.save()
+    for _ in range(2):
+        net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+        assert (home / "SOUL.md").read_bytes() == "卡片新版".encode()
+        assert (home / "AGENTS.md").read_bytes() == "仅卡片".encode()
+        assert (archive.with_suffix(".legacy") / "SOUL.md").read_bytes() == b"legacy"
+        assert (home / "note").read_bytes() == b"edited"
+        assert (home / "missing").read_bytes() == b"recover"
+        assert net.store.agents[aid].package_paths == ["missing", "note"]

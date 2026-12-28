@@ -238,6 +238,8 @@ class AgentNode:
     def maintained_by(self, user_id: str | None) -> bool:
         return bool(user_id) and (user_id == self.owner_id or user_id in self.maintainers)
     profile: dict[str, str] = field(default_factory=dict)
+    profile_rev: int = 0
+    package_paths: list[str] | None = None  # 可导出的路径，None 表示旧版
     active: int = 0                      # 运行中的会话/任务数（不持久化）
 
     @property
@@ -246,6 +248,8 @@ class AgentNode:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        d.pop("package_paths", None)
+        d.pop("profile_rev", None)
         d.pop("profile", None)  # 公开名片和事件不携带工作指令
         d["status"] = self.status
         return d
@@ -253,6 +257,10 @@ class AgentNode:
     def persist(self) -> dict[str, Any]:
         d = asdict(self)
         d.pop("active")
+        if self.package_paths is not None and not self.device_runtime and not self.remote:
+            # 云端从私有目录装载规则，状态文件不再保存另一份正文。
+            for key in ("soul", "instructions"):
+                d["profile"].pop(key, None)
         return d
 
 
@@ -447,6 +455,7 @@ class Seat:
     delegations: int = 0                 # 自最近一次被 @ 以来发起的委托数
     blocked: str | None = None           # 上一轮失败的原因；非空时收件箱暂停，等人“继续”或再 @ 它
     archive_seen: int = -1               # 已经送达过的项目档案版本（Project.archive_rev）
+    profile_seen: int = 0               # 本会话已送达的卡片规则版本
     abilities_seen: str = ""             # 已经送达过的“本轮可用的连接器 / 技能”说明的指纹，没变就不再送
     hooks_seen: str = ""                 # 已经送达过的插件 context 挂点（文件类）的指纹，没变就不再送
     state_seen: str = ""                 # 项目会话 / 助理对话：已经送达过的项目现状（摘要的指纹），没变就不再送
@@ -572,6 +581,7 @@ class Task:
     # 发起这个委托的那一轮在回答哪些人的消息：交付送回、委托方汇总的那一轮据此带上 Message.reply_to
     reply_to: list[str] = field(default_factory=list)
     archive_seen: int = -1               # 已经送达过的项目档案版本
+    profile_seen: int = 0               # 本会话已送达的卡片规则版本
     abilities_seen: str = ""             # 同 Seat.abilities_seen
     hooks_seen: str = ""                 # 同 Seat.hooks_seen
     attachments: list[dict[str, Any]] = field(default_factory=list)  # 委托方显式转交的对话附件（同 Message.attachments）
