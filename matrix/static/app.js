@@ -5464,7 +5464,8 @@ function pickDefinitionPackage(base, folder) {
         let res;
         if (isAgent) {
           const packageData = folder
-            ? { files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) }
+            ? { folderRoot: files[0].webkitRelativePath?.split("/")[0] || undefined,
+                files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) }
             : { zip: await encode(files[0]) };
           res = await api(base + "/upload", { method: "POST", body: packageData, timeoutMs: 300000 });
           res.packageData = packageData;

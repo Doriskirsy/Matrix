@@ -581,3 +581,61 @@ def test_legacy_private_files(tmp_path):
         assert (home / "note").read_bytes() == b"edited"
         assert (home / "missing").read_bytes() == b"recover"
         assert net.store.agents[aid].package_paths == ["missing", "note"]
+
+
+def test_agent_package_roots(tmp_path):
+    """ZIP 和目录在预览、保存、追加、覆盖和再导出时共享内容根。"""
+    import base64
+    import io
+    import zipfile
+
+    net = Network(ScriptedRuntime(scenario_handler), tmp_path)
+    c = TestClient(create_app(net))
+    login(c)
+    api = "/api/agents"
+
+    def payload(folder, files):
+        if folder:
+            return {"folderRoot": "选择目录", "files": [
+                {"path": "选择目录/" + k, "data": base64.b64encode(v.encode()).decode()} for k, v in files.items()]}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for k, v in files.items():
+                z.writestr(k, v)
+        return {"zip": base64.b64encode(buf.getvalue()).decode()}
+
+    for folder in (False, True):
+        for prefix in ("", "智能体/", "外包/内包/智能体/"):
+            files = {prefix + "SOUL.md": "角色", prefix + "skills/示例.md": "技能"}
+            draft = c.post(api + "/upload", json=payload(folder, files)).raise_for_status().json()
+            assert draft["profile"]["soul"] == "角色"
+            assert draft["manifest"]["files"] == ["SOUL.md", "skills/示例.md"]
+            if prefix:
+                assert draft["name"] == "智能体"
+        for invalid in ({"甲/SOUL.md": "一", "乙/AGENTS.md": "二"},
+                        {"外包/.ssh/智能体/SOUL.md": "拒绝"}, {"外包/../SOUL.md": "拒绝"}):
+            assert c.post(api + "/upload", json=payload(folder, invalid)).status_code == 400
+        just_skill = payload(folder, {"skills/示例.md": "技能"})
+        assert c.post(api + "/upload", json=just_skill).json()["manifest"]["files"] == ["skills/示例.md"]
+        package = payload(folder, {"智能体/SOUL.md": "初始规则", "智能体/skills/示例.md": "技能"})
+        draft = c.post(api + "/upload", json=package).json()
+        draft["name"] = "目录助手" if folder else "压缩助手"
+        node = c.post(api + "/import", json=package | {"agent": draft, "selected": ["skills/示例.md"]}).raise_for_status().json()
+        url = api + "/" + node["id"]
+        home = net.agent_home(node["id"])
+        assert not (home / "智能体").exists()
+        assert (home / "SOUL.md").read_bytes() == "初始规则".encode()
+        update = payload(folder, {"甲/智能体/SOUL.md": "新规则", "甲/智能体/skills/示例.md": "覆盖",
+                                  "甲/智能体/参考/笔记.md": "追加"})
+        assert c.post(url + "/upload", json=update).json()["manifest"]["conflicts"] == ["skills/示例.md"]
+        c.post(url + "/import", json=update | {"selected": ["参考/笔记.md"]}).raise_for_status()
+        assert (home / "skills/示例.md").read_bytes() == "技能".encode()
+        c.post(url + "/import", json=update | {"selected": ["skills/示例.md"], "overwrite": ["skills/示例.md"],
+               "patch": {"profile": {"soul": "新规则"}}}).raise_for_status()
+        assert (home / "SOUL.md").read_bytes() == "新规则".encode()
+        c.patch(url, json={"profile": {"soul": "卡片"}}).raise_for_status()
+        with zipfile.ZipFile(io.BytesIO(c.get(url + "/export").raise_for_status().content)) as z:
+            assert set(z.namelist()) == {"agent.json", "SOUL.md", "skills/示例.md", "参考/笔记.md"}
+            assert z.read("SOUL.md").decode() == "卡片"
+            assert z.read("skills/示例.md").decode() == "覆盖"
+            assert z.read("参考/笔记.md").decode() == "追加"

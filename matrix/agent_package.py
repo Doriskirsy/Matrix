@@ -20,6 +20,41 @@ KNOWN = {"agent.json": "配置", "soul.md": "角色", "agents.md": "工作规范
          "mcp.json": "MCP", ".mcp.json": "MCP", "requirements.txt": "Python 依赖", "package.json": "Node.js 依赖"}
 
 
+class AmbiguousRoot(ValueError):
+    """有多个独立定义目录，需用户选择其中之一。"""
+
+
+def content_root(paths: list[tuple[list[str], bytes]], folder: str | None, legacy: bool) -> list[str]:
+    """只沿所有文件共有的目录链查找定义。不得把单独的 skills/ 当作包装层。"""
+    if not paths:
+        return []
+    common = paths[0][0][:-1]
+    for parts, _ in paths:
+        while common and parts[:len(common)] != common:
+            common.pop()
+    if folder is not None and (not common or common[0] != folder):
+        raise ValueError
+    start = int(folder is not None)
+    candidates = set()
+    for parts, _ in paths:
+        if parts[-1].casefold() not in DEFINITIONS:
+            continue
+        parents = parts[start:-1]
+        if any(p.casefold() in {"skills", ".git", ".ssh", ".aws", ".gnupg"} for p in parents):
+            continue
+        if len(parts) - 1 == len(common):
+            return common
+        candidates.add(tuple(parents))
+    # 定义下方的同名文档属于内部资料，不构成另一个候选根。
+    roots = [p for p in candidates if not any(p[:i] in candidates for i in range(len(p)))]
+    if len(roots) > 1:
+        raise AmbiguousRoot
+    # 旧版 files 请求没有浏览器选择目录字段。保留其单层目录约定。
+    if legacy and common and common[0].casefold() != "skills":
+        return common[:1]
+    return common[:start]
+
+
 def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
     payload = json.loads(raw) if is_json else {}
     if not isinstance(payload, dict):
@@ -55,11 +90,15 @@ def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
             raise ValueError
         if parts[0] != "__MACOSX" and parts[-1] != ".DS_Store":
             paths.append((parts, data))
-    root = paths[0][0][0] if paths and all(len(p) > 1 and p[0] == paths[0][0][0] for p, _ in paths) else ""
+    folder = payload.get("folderRoot")
+    if folder is not None and ("zip" in payload or not isinstance(folder, str) or not folder):
+        raise ValueError
+    prefix = content_root(paths, folder, "files" in payload and "zip" not in payload and folder is None)
+    root = prefix[-1] if prefix else ""
     files, recognized, excluded = {}, {}, []
     seen, dirs = set(), set()
     for parts, data in paths:
-        name = "/".join(parts[1:] if root else parts)
+        name = "/".join(parts[len(prefix):])
         key = unicodedata.normalize("NFC", name).casefold()
         bits = key.split("/")
         parents = {"/".join(bits[:i]) for i in range(1, len(bits))}
@@ -68,7 +107,7 @@ def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
         seen.add(key)
         dirs.update(parents)
         leaf = bits[-1]
-        if ((set(bits) | {root.casefold()}) & {".git", ".ssh", ".aws", ".gnupg"} or leaf.startswith(".env")
+        if ((set(bits) | {p.casefold() for p in prefix}) & {".git", ".ssh", ".aws", ".gnupg"} or leaf.startswith(".env")
                 or leaf in {"id_rsa", "id_ed25519", "credentials.json", ".npmrc", ".netrc"}
                 or leaf.endswith((".pem", ".key", ".p12", ".pfx"))):
             excluded.append(name)

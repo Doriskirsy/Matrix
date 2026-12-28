@@ -1067,6 +1067,8 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             ):
                 raise ValueError
             return payload, files, manifest, draft
+        except agent_package.AmbiguousRoot as exc:
+            raise HTTPException(400, "找到多个 Agent 定义目录，请只选择其中一个目录再导入。") from exc
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, zipfile.BadZipFile,
                 RuntimeError, EOFError, zlib.error) as exc:
             raise HTTPException(400, "请检查路径、重复文件、ZIP 格式及顶层定义的 UTF-8 编码。最多 1000 个文件、20 MB。") from exc
