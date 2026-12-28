@@ -456,12 +456,15 @@ def test_agent_file_browser(tmp_path):
     (home / ".env").write_bytes(b"token")
     (home / "big").write_bytes(b"x" * 300000)
     (home / "raw").write_bytes(b"abc\0def")
-    outside = tmp_path / "outside"
+    # 会话挂载会跟随链接复制私有目录，链接目标不能包含挂载目的地。
+    external = tmp_path / "external"
+    external.mkdir()
+    outside = external / "outside"
     outside.write_bytes(b"secret")
     (home / "hardlink").hardlink_to(outside)
     try:
         (home / "link").symlink_to(outside)
-        (home / "redirect").symlink_to(tmp_path, target_is_directory=True)
+        (home / "redirect").symlink_to(external, target_is_directory=True)
     except OSError:
         pass  # Windows 未开启开发者模式
 
@@ -482,6 +485,8 @@ def test_agent_file_browser(tmp_path):
                  "hardlink", ".env", "link", "redirect/outside", "missing", "empty"):
         r = get("home", path)
         assert r.status_code == 404 and str(tmp_path) not in r.text
+    for link in ("link", "redirect"):
+        (home / link).unlink(missing_ok=True)
     other = TestClient(create_app(net))
     login(other, "observer@example.org")
     for source in ("", "home", "rules", "import"):
