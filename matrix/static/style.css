@@ -1224,7 +1224,8 @@ dialog.agent-files[open] { display: flex; flex-direction: column; }
 .files-path { font-size: var(--fs-md); }
 .files-path bdi { overflow: auto; max-height: 12vh; }
 .files-path small { color: var(--muted); margin-left: auto; }
-.files-reader pre { flex: 1; max-height: none; border: 0; border-radius: 0; background: var(--surface); overflow: auto; margin: 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-md)/1.7 var(--font-mono); tab-size: 4; }
+.files-reader textarea { resize: none; min-height: 0; width: 100%; }
+.files-reader textarea, .files-reader pre { flex: 1; max-height: none; border: 0; border-radius: 0; background: var(--surface); overflow: auto; margin: 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-md)/1.7 var(--font-mono); tab-size: 4; }
 .agent-files [data-back] { display: none; }
 @media (max-width: 700px) {
   .files-layout { grid-template-columns: minmax(0, 1fr); }

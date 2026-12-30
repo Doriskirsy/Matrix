@@ -936,6 +936,32 @@ def test_agent_home_persists_without_injection(tmp_path: Path, channel: str):
     assert "第 1 次运行的笔记" not in first_prompt and "agent-home" in first_prompt
 
 
+@pytest.mark.parametrize("channel", CHANNELS)
+def test_owner_rules_mounted_for_next_run(tmp_path: Path, channel: str):
+    """不变量 8、22：卡片设置随目录挂载，运行写回不能改写全局规则。"""
+    seen = []
+
+    def handler(call: ScriptCall) -> str:
+        home = call.cwd / "agent-home"
+        seen.append(((home / "SOUL.md").read_bytes(), call.prompt))
+        (home / "SOUL.md").write_bytes(b"runtime override")
+        (home / "AGENTS.md").write_bytes(b"runtime override")
+        (home / "notes.md").write_bytes(b"ordinary")
+        return "ok"
+
+    net = make_net(ScriptedRuntime(handler), tmp_path, channel)
+    a = net.create_agent("A", "A", [], ["file.write"], profile={"soul": "owner-v1"})
+    talk(net, a, None, "one")
+    net.update_agent(a.id, profile={"soul": "owner-v2"})
+    talk(net, a, None, "two")
+    assert [data for data, _ in seen] == [b"owner-v1", b"owner-v2"]
+    assert "owner-v2" in seen[1][1]
+    home = net.agent_home(a.id)
+    assert (home / "SOUL.md").read_bytes() == b"owner-v2"
+    assert not (home / "AGENTS.md").exists()
+    assert (home / "notes.md").read_bytes() == b"ordinary"
+
+
 def test_agent_model_reaches_runtime(tmp_path: Path):
     models: list = []
 

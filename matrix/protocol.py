@@ -28,10 +28,20 @@ def _identity(agent: AgentNode) -> list[str]:
     return [
         f"你是 Agent 协作网络 Matrix 中的一个节点：**{agent.name}**（id: {agent.id}）。",
         f"你的能力：{', '.join(agent.capabilities) or '（未声明）'}。{agent.description}",
-        *(f"{label}：{agent.profile[key]}" for key, label in (
-            ("soul", "角色与工作原则"), ("instructions", "工作规范"), ("watches", "关注事项"), ("does", "行动"), ("reports", "汇报方式")
-        ) if agent.profile.get(key)),
+        *_profile_rules(agent),
     ]
+
+
+def _profile_rules(agent: AgentNode) -> list[str]:
+    labels = (("soul", "角色与工作原则"), ("instructions", "工作规范"),
+              ("watches", "关注事项"), ("does", "行动"), ("reports", "汇报方式"))
+    return [f"{label}：{agent.profile[key]}" for key, label in labels if agent.profile.get(key)]
+
+
+def profile_update(agent: AgentNode) -> str:
+    """续接时只在规则变更后补发，明确旧规则失效，包括清空。"""
+    rules = _profile_rules(agent)
+    return "## 所有者已更新工作规则，以下内容替换此前的卡片规则\n" + ("\n".join(rules) or "（已清空）")
 
 
 HIDDEN_LIST_LIMIT = 50  # 提示词里最多列这么多个没挂上的笔记名

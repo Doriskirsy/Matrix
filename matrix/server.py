@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 import uvicorn
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import auth, compat
 from .device import BLOCKING, HELLO, PROTOCOL, DeviceRuntime, WebSocketLink, capabilities_from_hello
@@ -176,12 +176,26 @@ class ModelIn(BaseModel):
     reasoning_effort: str | None = Field(None, max_length=20)
 
 
+class AgentFileEdit(BaseModel):
+    path: str
+    original: str
+    text: str
+
+
 class AgentProfile(BaseModel):
     instructions: str = Field("", max_length=16000)
     soul: str = Field("", max_length=16000)
     watches: str = Field("", max_length=2000)
     does: str = Field("", max_length=2000)
     reports: str = Field("", max_length=2000)
+
+    @field_validator("soul", "instructions")
+    @classmethod
+    def rule_text(cls, value: str) -> str:
+        from .agent_files import preview
+        if "text" not in preview(value.encode()):
+            raise ValueError("规则必须是 UTF-8 文本")
+        return value
 
 
 class AgentIn(BaseModel):
@@ -276,6 +290,7 @@ class ConnectorCallIn(BaseModel):
 
 
 class AgentPatch(BaseModel):
+    profile_base: AgentProfile | None = None
     profile: AgentProfile | None = None
     name: str | None = Field(None, min_length=2, max_length=80)
     description: str | None = Field(None, min_length=2, max_length=DESCRIPTION_LIMIT)
@@ -1052,6 +1067,8 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             ):
                 raise ValueError
             return payload, files, manifest, draft
+        except agent_package.AmbiguousRoot as exc:
+            raise HTTPException(400, "找到多个 Agent 定义目录，请只选择其中一个目录再导入。") from exc
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, zipfile.BadZipFile,
                 RuntimeError, EOFError, zlib.error) as exc:
             raise HTTPException(400, "请检查路径、重复文件、ZIP 格式及顶层定义的 UTF-8 编码。最多 1000 个文件、20 MB。") from exc
@@ -1063,9 +1080,11 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.post("/api/agents/import")
     async def import_agent(request: Request, user: Me) -> dict:
-        payload, files, _, _ = await read_agent_package(request)
+        payload, files, _, draft = await read_agent_package(request)
         try:
             body = AgentIn.model_validate(payload.get("agent"))
+            if "selected" not in payload and "profile" not in body.model_fields_set:
+                body.profile = AgentProfile.model_validate(draft["profile"])
         except ValueError as exc:
             raise HTTPException(422, "请检查名称、描述、能力和工作规则的格式或长度") from exc
         if body.device_runtime:
@@ -1114,6 +1133,11 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
     def agent_files(agent_id: str, user: Me, source: str = "", path: str = "") -> JSONResponse:
         return JSONResponse(network.agent_files(agent_id, user.id, source, path),
                             headers={"Cache-Control": "private, no-store"})
+
+    @app.put("/api/agents/{agent_id}/files")
+    def edit_agent_file(agent_id: str, body: AgentFileEdit, user: Me) -> dict:
+        a = network.edit_agent_file(agent_id, user.id, **body.model_dump())
+        return network.agent_view(a, user.id)
 
     @app.get("/api/agents/{agent_id}/export")
     def export_agent(agent_id: str, user: Me) -> Response:

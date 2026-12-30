@@ -831,7 +831,8 @@ function openAgentFiles(agent) {
       <section class="files-tree" aria-label="目录"></section>
       <section class="files-reader" aria-label="文件内容">
         <div class="files-path"><button class="ghost sm" data-back>返回目录</button>
-          <bdi></bdi><small></small></div>
+          <bdi></bdi><small></small><button class="sm" data-save hidden>保存文件</button></div>
+        <textarea aria-label="编辑文件" spellcheck="false" hidden></textarea>
         <pre tabindex="0" aria-live="polite">从左侧目录选择文件</pre>
       </section>
     </div>`;
@@ -840,13 +841,43 @@ function openAgentFiles(agent) {
   const title = $("bdi", dlg), size = $("small", dlg), text = $("pre", dlg);
   const endpoint = "/api/agents/" + encodeURIComponent(agent.id) + "/files";
   let version = 0, selected = "", notice = "";
+  const editor = $("textarea", dlg), save = $("[data-save]", dlg);
+  let original = "", loadedSource = "";
+  const discard = () => editor.hidden || save.disabled || confirm("放弃未保存的文件修改？");
+  const hideEditor = () => { editor.hidden = save.hidden = true; text.hidden = false; };
+  editor.oninput = () => { save.disabled = editor.value === editor.defaultValue; };
+  save.onclick = async () => {
+    dlg.inert = true;
+    try {
+      const updated = await api(endpoint, {method: "PUT", body: {path: selected, original, text: editor.value}});
+      original = editor.defaultValue = editor.value;
+      save.disabled = true;
+      size.textContent = fmtSize(new Blob([original]).size);
+      hint.textContent = "文件已保存";
+      const form = $("#agent-form");
+      const key = {"SOUL.md": "soul", "AGENTS.md": "instructions"}[selected];
+      if (form?.dataset.key === updated.id && key) {
+        const field = form.elements.namedItem(key);
+        if (field && field.value === field.defaultValue) {
+          field.value = field.defaultValue = original;
+          form.dispatchEvent(new CustomEvent("rule-saved", {detail: {key, value: field.value}}));
+        }
+      }
+      await reload();
+    } catch (err) {
+      hint.textContent = err.message;
+    } finally { dlg.inert = false; }
+  };
   const fetchFile = path => api(endpoint + "?" + new URLSearchParams({source: select.value, path}));
   const reset = () => {
+    hideEditor();
     dlg.classList.remove("reading");
     title.textContent = size.textContent = "";
     text.textContent = "从左侧目录选择文件";
   };
   async function read(button, entry) {
+    if (!discard()) return;
+    hideEditor();
     const request = ++version;
     tree.querySelector("[aria-current]")?.removeAttribute("aria-current");
     button.setAttribute("aria-current", "true");
@@ -862,6 +893,14 @@ function openAgentFiles(agent) {
       if (!dlg.open || request !== version) return;
       const reasons = {large: "文件超过 256 KB，无法预览。", binary: "仅支持预览 UTF-8 文本文件。",
         unavailable: "这份文件没有保存到上次运行的快照中。"};
+      if (select.value === "home" && typeof data.text === "string") {
+        text.hidden = true;
+        editor.hidden = save.hidden = false;
+        original = data.text;
+        editor.value = editor.defaultValue = original;
+        editor.scrollTop = 0;
+        save.disabled = true;
+      }
       text.textContent = reasons[data.reason] || data.text || "空文件";
     } catch {
       if (request === version) text.textContent = "无法读取文件。文件可能已移动或删除，请刷新后重试。";
@@ -932,9 +971,10 @@ function openAgentFiles(agent) {
       }
       const data = await fetchFile("");
       if (!dlg.open || request !== version) return;
-      const notes = {home: "云端私有目录，包含导入的原文件和运行后写回的内容。当前规则请看“已保存的规则”。",
+      loadedSource = select.value;
+      const notes = {home: "可编辑 UTF-8 文本。保存 SOUL.md 和 AGENTS.md 会同步更新卡片规则。",
         rules: "来自编辑页已保存的工作规则，按文件名展示。这里不读取运行目录。",
-        import: "导入时保存的附件和初始记忆，不包含运行后写入的内容。"};
+      };
       hint.textContent = [notice, notes[select.value] || (data.checkpoint ? "上次运行结束时保存的产物。" : "这次对话或委托的云端产物。"),
         data.truncated ? "仅显示前 3000 项。" : ""].filter(Boolean).join(" ");
       tree.textContent = data.entries.length ? "" : "这里还没有文件，可切换上方的文件来源。";
@@ -947,13 +987,14 @@ function openAgentFiles(agent) {
       select.disabled = !select.options.length;
     }
   }
-  select.onchange = () => load(false);
-  $("[data-refresh]", dlg).onclick = () => load(true);
+  select.onchange = () => { if (discard()) load(false); else select.value = loadedSource; };
+  $("[data-refresh]", dlg).onclick = () => { if (discard()) load(true); };
   $("[data-back]", dlg).onclick = () => {
     dlg.classList.remove("reading");
     tree.querySelector("[aria-current]")?.focus();
   };
-  $("[data-close]", dlg).onclick = () => dlg.close();
+  $("[data-close]", dlg).onclick = () => { if (discard()) dlg.close(); };
+  dlg.oncancel = e => { if (dlg.inert || !discard()) e.preventDefault(); };
   dlg.onkeydown = e => { if (e.key === "Escape") e.stopPropagation(); };
   dlg.onclose = () => { version++; dlg.remove(); };
   dlg.showModal();
@@ -1222,7 +1263,7 @@ function renderAgentEditor(force = false) {
           <button type="button" class="ghost" id="af-folder">导入文件夹</button>` : ""}
           ${a ? `<a class="af-export" href="/api/agents/${encodeURIComponent(a.id)}/export" download>导出 ZIP</a>` : ""}</div>
         <p class="hint">${a?.remote || a?.device_runtime ? "仅云端 Agent 支持导入。" : "最多 1000 个文件、20 MB。上传前请移除密钥和隐私资料。"}
-          ${a ? "导出已保存的基本信息、工作规则、初始记忆和导入资料，不含授权和运行时新增的文件。" : ""}</p>
+          ${a ? "导出当前定义和导入路径的最新内容，可能含运行写回的记忆。分享前请检查。" : ""}</p>
         <div id="af-import-error" class="error" role="alert" tabindex="-1"></div>
         <div id="af-manifest" hidden></div>
         <div role="status" id="af-status"></div>
@@ -1240,7 +1281,7 @@ function renderAgentEditor(force = false) {
       ${[["soul", "角色与工作原则"], ["instructions", "工作规范"], ...(isNew ? [["memory", "初始记忆 · 仅云端，创建后由 Agent 维护"]] : [])].map(([key, title], i) =>
         `<div class="field af-file" ${i ? "hidden" : ""}><label for="af-${key}">${title}</label>
         <textarea id="af-${key}" name="${key}" rows="8" ${key === "memory" ? "" : 'maxlength="16000"'}>${esc(x.profile?.[key] || "")}</textarea></div>`).join("")}
-      <p class="hint">工作规则会发送给模型，初始记忆会随包导出。请勿填写密钥。</p>
+      <p class="hint">工作规则会发送给模型，导入的记忆会按最新内容导出。请勿填写密钥。</p>
       <details class="af-behavior"><summary>行为说明 · 关注、行动与汇报</summary>
       ${[["watches", "关注哪些信息"], ["does", "采取哪些行动"], ["reports", "如何汇报"]].map(([key, title]) =>
         `<div class="field"><label for="af-${key}">${title}</label>
@@ -1320,6 +1361,7 @@ function renderAgentEditor(force = false) {
   const values = () => Object.fromEntries(Object.keys(labels).filter(k => f.elements.namedItem(k))
     .map(k => [k, f.elements.namedItem(k).value]));
   const initial = values();
+  f.addEventListener("rule-saved", e => { initial[e.detail.key] = e.detail.value; });
   f.addEventListener("invalid", e => {
     const details = e.target.closest("details");
     if (details) details.open = true;
@@ -1388,7 +1430,7 @@ function renderAgentEditor(force = false) {
             <span>${esc(path)}${Object.hasOwn(recognized, path) ? " · " + esc(recognized[path]) : ""}</span>
             <small>${conflicts.includes(path) ? "替换" : "新增"}</small></label>`).join("")}
           ${excluded.map(path => `<div>已排除 · ${esc(path)}</div>`).join("")}</div></details>` : ""}
-        ${conflicts.length ? `<p class="hint warn">同名文件默认保留。勾选或全选后，保存将替换同名文件和导出副本${conflicts.some(k => k.toLowerCase() === "memory.md") ? "，包括当前运行记忆" : ""}。</p>` : ""}
+        ${conflicts.length ? `<p class="hint warn">同名文件默认保留。勾选或全选后，保存将替换私有目录中的同名文件${conflicts.some(k => k.toLowerCase() === "memory.md") ? "，包括当前运行记忆" : ""}。</p>` : ""}
         ${attachments.length ? '<p class="hint">技能可能用于共享场合，脚本和依赖不会自动执行。</p>' : ""}
         <div class="af-tools"><button type="button" id="af-apply">应用到表单</button>
           <button type="button" class="ghost" id="af-cancel">取消导入</button></div>`;
@@ -1491,7 +1533,7 @@ function renderAgentEditor(force = false) {
     if (submit.disabled) return;
     const body = {
       name: f.name.value.trim(), description: f.description.value.trim(),
-      profile: Object.fromEntries(["soul", "instructions", "watches", "does", "reports"].map((k) => [k, f.elements.namedItem(k).value.trim()])),
+      profile: Object.fromEntries(["soul", "instructions", "watches", "does", "reports"].map((k) => [k, f.elements.namedItem(k).value])),
       capabilities: f.capabilities.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       authority: [...f.querySelectorAll('[name="authority"]:checked')].map((c) => c.value),
       chat_enabled: f.chat_enabled.checked,
@@ -1515,6 +1557,13 @@ function renderAgentEditor(force = false) {
       const memory = isNew ? f.memory.value : "";
       const withFiles = packageData || memory;
       if (withFiles && body.device_runtime) throw new Error("导入文件需要选择云端运行");
+      if (a && !packageData) {
+        for (const k of Object.keys(body.profile)) {
+          if (body.profile[k] === initial[k]) delete body.profile[k];
+        }
+        if (!Object.keys(body.profile).length) delete body.profile;
+        else body.profile_base = Object.fromEntries(Object.keys(body.profile).map(k => [k, initial[k]]));
+      }
       const payload = a ? { ...packageData } : { ...packageData, agent: body, memory };
       if (a && packageData) {
         if (!confirm(`保存到「${a.name}」？将保存表单中的修改，覆盖 ${packageData.overwrite.length} 个同名文件，其余文件保留。`)) return;
@@ -5415,7 +5464,8 @@ function pickDefinitionPackage(base, folder) {
         let res;
         if (isAgent) {
           const packageData = folder
-            ? { files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) }
+            ? { folderRoot: files[0].webkitRelativePath?.split("/")[0] || undefined,
+                files: await Promise.all(files.map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await encode(f) }))) }
             : { zip: await encode(files[0]) };
           res = await api(base + "/upload", { method: "POST", body: packageData, timeoutMs: 300000 });
           res.packageData = packageData;

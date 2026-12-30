@@ -1,8 +1,7 @@
-"""Agent 文件的只读预览。私有目录、运行产物和导入时的资料分别读取。"""
+"""Agent 私有目录和运行产物的安全读取。"""
 import ntpath
 import os
 import stat
-import zipfile
 from pathlib import Path
 
 from . import workdir
@@ -60,19 +59,25 @@ def checked(root: Path, file: Path) -> Path:
     return at
 
 
-def read_text(root: Path, file: Path) -> dict:
+def read_bytes(root: Path, file: Path, limit: int) -> bytes | None:
     file = checked(root, file)
     if not regular(file):
         raise ValueError
     before = file.lstat()
-    if before.st_size > MAX_TEXT:
-        return {"reason": "large"}
+    if before.st_size > limit:
+        return None
     with file.open("rb") as stream:
         opened = os.fstat(stream.fileno())
         if not os.path.samestat(before, opened) or opened.st_nlink != 1:
             raise ValueError
         checked(root, file)
-        return preview(stream.read(MAX_TEXT + 1))
+        data = stream.read(limit + 1)
+        return data if len(data) <= limit else None
+
+
+def read_text(root: Path, file: Path) -> dict:
+    data = read_bytes(root, file, MAX_TEXT)
+    return preview(data) if data is not None else {"reason": "large"}
 
 
 def directory(root: Path, folder: Path, name: str, output: bool = False) -> dict:
@@ -104,21 +109,3 @@ def directory(root: Path, folder: Path, name: str, output: bool = False) -> dict
 
     complete = visit(folder)
     return {"entries": entries, "truncated": not complete}
-
-
-def imported(root: Path, archive: Path, name: str) -> dict:
-    checked(root, archive)
-    if not archive.exists() and not name:
-        return {"entries": []}
-    if not regular(archive):
-        raise ValueError
-    with zipfile.ZipFile(archive) as package:
-        if not name:
-            return {"entries": [{"path": i.filename, "size": i.file_size} for i in package.infolist()
-                                if not i.is_dir() and allowed(i.filename)]}
-        if not allowed(name):
-            raise ValueError
-        if package.getinfo(name).file_size > MAX_TEXT:
-            return {"reason": "large"}
-        with package.open(name) as stream:
-            return preview(stream.read(MAX_TEXT + 1))

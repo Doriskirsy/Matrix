@@ -99,14 +99,14 @@ def mount(home: Path, dest: Path, hide: set[str] | frozenset[str] = frozenset())
 
 
 def sync_back(home: Path, dest: Path, before: HomeMount, ctx_id: str = "",
-              frozen: tuple[str, ...] = ()) -> SyncResult:
+              frozen: tuple[str, ...] = (), protected: frozenset[str] = frozenset()) -> SyncResult:
     """写回并移除 dest。"""
     out = SyncResult()
     if not dest.is_dir():
         return out
     after, now = fingerprint(dest), fingerprint(home)
     for rel, fp in after.items():
-        if same(before.base.get(rel), fp, dest / rel) or rel.startswith(frozen):
+        if same(before.base.get(rel), fp, dest / rel) or rel.startswith(frozen) or rel.casefold() in protected:
             continue  # 这次运行没改，或者这里只读
         target = rel
         # 别的运行在这期间也改过（或删过 / 新建过），或者这次根本没挂这个文件：另存，不覆盖
@@ -118,7 +118,7 @@ def sync_back(home: Path, dest: Path, before: HomeMount, ctx_id: str = "",
         shutil.copy2(dest / rel, home / target)
         out.written.append(target)
     for rel in before.base.keys() - after.keys():
-        if rel.startswith(frozen):
+        if rel.startswith(frozen) or rel.casefold() in protected:
             continue
         if same(before.home.get(rel), now.get(rel), home / rel):  # 别人没动过才删
             (home / rel).unlink(missing_ok=True)

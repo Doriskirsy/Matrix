@@ -318,9 +318,9 @@ curl $MATRIX/api/me -H "X-Matrix-Key: $KEY" -H "X-Matrix-User: 8f3a2c01" -H "X-M
 
 Agent 属于创建它的用户（所有者），只有所有者能改、能删；别人的 Agent 按不存在处理（404）。
 
-导入云端 Agent 时，先向 `POST /api/agents/upload` 提交 ZIP、JSON `{"zip":"Base64"}` 或 `{"files":[{"path":"demo/说明.txt","data":"Base64"}]}`，返回草稿和 `manifest`（root、files、recognized、excluded）。确认后向 `POST /api/agents/import` 提交相同 JSON 包，另加 `agent` 字段（下述创建参数），返回创建后的 Agent。预览不持久化。预览响应中的 `memory` 为初始记忆文本，创建时可传同名字段替换，空字符串移除，也可只传 `agent` 和非空 `memory` 创建。新建时可传 `selected` 附件路径数组（可为空），只复制选中的附件，定义取自 `agent`，初始记忆取自 `memory`，两者对应的顶层文件不列入数组。省略数组沿用原来的整包导入。所有者可用 `GET /api/agents/{agent_id}/export` 下载 ZIP（已保存定义与初始资料快照，不含运行时写回）。格式错误返回 400，创建参数错误返回 422。详见[文件约定](reference/domain.md#从文件创建-agent)。
+导入云端 Agent 时，先向 `POST /api/agents/upload` 提交 ZIP、JSON `{"zip":"Base64"}` 或 `{"files":[{"path":"demo/说明.txt","data":"Base64"}]}`，返回草稿和 `manifest`（root、files、recognized、excluded）。确认后向 `POST /api/agents/import` 提交相同 JSON 包，另加 `agent` 字段（下述创建参数），返回创建后的 Agent。预览不持久化。浏览器目录上传在预览和保存时都传 `folderRoot`（所选目录名，所有文件路径都须以此目录开头）。ZIP 和文件夹自动识别多层公共包装下唯一的定义目录。相互独立的多个定义根返回 400。未指定 folderRoot 的旧版 files 请求仍支持单层公共目录。预览响应中的 `memory` 为初始记忆文本，创建时可传同名字段替换，空字符串移除，也可只传 `agent` 和非空 `memory` 创建。新建时可传 `selected` 附件路径数组（可为空），只复制选中的附件，定义取自 `agent`，初始记忆取自 `memory`，两者对应的顶层文件不列入数组。省略数组沿用原来的整包导入。所有者可用 `GET /api/agents/{agent_id}/export` 下载 ZIP（已保存定义与导入路径的最新资料，含这些文件的运行写回）。格式错误返回 400，创建参数错误返回 422。详见[文件约定](reference/domain.md#从文件创建-agent)。
 
-已有云端 Agent 的所有者可向 `POST /api/agents/{agent_id}/upload` 提交同格式的包，核对 `manifest.conflicts`（与私有目录或快照同名的附件）。再向 `POST /api/agents/{agent_id}/import` 提交包及所选变更，例如 `{"zip":"Base64","selected":["docs/a.txt"],"overwrite":[],"patch":{"profile":{"instructions":"复核来源"}}}`。只有 `selected` 中的附件会合并，覆盖同名文件还须列入 `overwrite`。定义只取 `patch` 里的 name、description、capabilities 和 profile 子字段，不改变运行设置。返回同一 ID 的 Agent。
+已有云端 Agent 的所有者可向 `POST /api/agents/{agent_id}/upload` 提交同格式的包，核对 `manifest.conflicts`（与私有目录同名的附件）。再向 `POST /api/agents/{agent_id}/import` 提交包及所选变更，例如 `{"zip":"Base64","selected":["docs/a.txt"],"overwrite":[],"patch":{"profile":{"instructions":"复核来源"}}}`。只有 `selected` 中的附件会合并，覆盖同名文件还须列入 `overwrite`。定义只取 `patch` 里的 name、description、capabilities 和 profile 子字段，不改变运行设置。返回同一 ID 的 Agent。
 
 #### `POST /api/agents`：新建 Agent
 
@@ -375,9 +375,13 @@ curl -X POST $MATRIX/api/agents $AUTH -H "Content-Type: application/json" -d '{
 
 仅所有者可访问。省略查询参数返回 `sources`（来源标识到名称的映射）和 `notice`。指定 `source` 返回 `entries`（相对路径 `path`，目录有 `directory: true`，文件有字节数 `size`），可选 `truncated` 和 `checkpoint` 分别表示截断和上次运行的检查点。再传 `path` 返回 `text`，不能预览时返回 `reason`（`binary`、`large`、`unavailable`）。越权、路径非法、文件不存在返回 404。来源及限制见[查看 Agent 文件](reference/domain.md#查看-agent-文件)。
 
+#### `PUT /api/agents/{agent_id}/files` 保存私有文件
+
+仅云端 Agent 所有者可用。提交 `path`（已有的私有目录相对路径）、`original`（读取的原文）、`text`（新文本）。只接受不超过 256 KiB 的 UTF-8 文本，规则最多 16000 字。原文已变更时拒绝保存，成功返回更新后的 Agent。
+
 #### `PATCH /api/agents/{agent_id}`：修改 Agent
 
-`profile` 整体替换，省略保留，传 `{}` 清空。字段同创建。
+`profile` 默认整体替换，省略保留，传 `{}` 清空。字段同创建。可选 `profile_base` 传入编辑前的规则字段及原值，提供时先比较这些字段，再按字段合并 profile。
 
 只有所有者（或它的维护人）能改。改了以后它在所有项目和私聊里都跟着变，下一轮回答生效。
 

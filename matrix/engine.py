@@ -32,6 +32,8 @@ from dataclasses import asdict, dataclass, field, replace as dc_replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from . import agent_package as package
+from . import agent_files as browser
 from .events import EventBus
 from .models import (AGENT_HOME as HOME_DIR, ABILITY_TOOLS, ARCHIVE_TOOLS, CHAT_TOOLS, FILE_TOOLS, ATTACHMENT_LIMIT, ATTACHMENTS,
                      ATTACHMENTS_PER_MESSAGE, AUTHORITIES, BRIEF_LIMIT, CONNECTOR_PREFIX, DESCRIPTION_LIMIT, FILE_LIMIT,
@@ -44,7 +46,7 @@ from .models import (AGENT_HOME as HOME_DIR, ABILITY_TOOLS, ARCHIVE_TOOLS, CHAT_
                      Conversation, Decision, Delegation, Draft, Held, KnowledgeItem, Message, Project, Proposal, Question,
                      Release, ResourceRef, RoutineRun, SandboxRecord,
                      Schedule, Seat, Task, TaskStatus, TERMINAL, UserRequest, attachment_rel, new_id, seat_id)
-from .protocol import (workspace_note, build_notice_prompt, format_file_sources, format_remote_files, build_seat_prompt, build_task_prompt, format_archive, format_chat,
+from .protocol import (profile_update, workspace_note, build_notice_prompt, format_file_sources, format_remote_files, build_seat_prompt, build_task_prompt, format_archive, format_chat,
                        format_abilities, format_decision, format_delivery, format_home_state, format_now, format_request_detail,
                        format_schedule_notice, format_session_state, format_failure, format_failure_notice, format_ledger, format_open_requests,
                        format_goal_limit, format_goal_round, format_note, format_proposal_notice, format_question_notice, format_request_changes, format_rewrite, format_route,
@@ -334,6 +336,16 @@ class Network:
         self.legacy_dsh_home = Path.home()
         self._lock = self.store.lock
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="matrix-round")
+        from zipfile import BadZipFile
+        self._file_errors = set()
+        changed = False
+        for agent in self.store.agents.values():
+            try:
+                changed |= package.migrate(self.store.root, agent)
+            except (OSError, ValueError, BadZipFile):
+                self._file_errors.add(agent.id)
+        if changed:
+            self.store.save()
         self._migrate_skill_packs()
         self._drop_orphans()
         self._setup_sandbox(sandbox, sandbox_url, sandbox_limits)
@@ -547,10 +559,9 @@ class Network:
             self._check_workspace(device_runtime or None, harness or None, workspace or None)
             timeout_s, max_delegations = _clean_limit(timeout_s), _clean_limit(max_delegations)
             a = self._new_agent(name, description, capabilities, authority, chat_enabled, model, "human", actor,
-                                initial_files=initial_files,
+                                initial_files=initial_files, profile=profile,
                                 model_preset=model_preset, device_runtime=device_runtime or None,
                                 harness=harness or None)
-            a.profile = profile or {}
             a.workspace = workspace or None
             a.timeout_s, a.max_delegations = timeout_s, max_delegations
             self.store.save()
@@ -561,7 +572,7 @@ class Network:
                    chat_enabled: bool, model: dict[str, str] | None, created_by: str,
                    owner_id: str | None = None, model_preset: str | None = None,
                    device_runtime: str | None = None, harness: str | None = None,
-                   initial_files: dict[str, bytes] | None = None) -> AgentNode:
+                   initial_files: dict[str, bytes] | None = None, profile: dict | None = None) -> AgentNode:
         """调用方持有锁。"""
         if self.store.agent_by_name(name):
             raise NetworkError(f"Agent 名称已存在：{name}")
@@ -570,25 +581,27 @@ class Network:
                       chat_enabled=chat_enabled, created_by=created_by, owner_id=owner_id,
                       device_runtime=device_runtime, harness=harness)
         self._set_model(a, model, model_preset)
-        if initial_files:
-            from .agent_package import install, save_source, snapshot_path
-            home = self.store.root / "agents" / a.id
-            try:
-                home.mkdir(parents=True, exist_ok=False)
-            except OSError as exc:
-                raise NetworkError("无法创建 Agent 私有目录") from exc
-            source = snapshot_path(self.store.root, a.id)
-            try:
-                install(home, initial_files)
-                save_source(source, initial_files)
-            except (OSError, ValueError) as exc:
-                shutil.rmtree(home, ignore_errors=True)
-                raise NetworkError("无法导入文件，请检查路径长度、重名和存储空间") from exc
-        self.store.agents[a.id] = a
+        a.profile = profile or {}
+        files = package.attachments(initial_files or {})
+        a.package_paths = sorted(files)
+        if not device_runtime:
+            files.update(package.rule_files(a.profile))
+        home = self.store.root / "agents" / a.id
         u = self.store.users.get(owner_id or "")
-        if u is not None and self.assistant_of(u.id) is None:  # 第一个 Agent 默认是助理
-            u.assistant_id = a.id
-        self.store.save()
+        assistant = u.assistant_id if u else None
+        try:
+            if files and home.exists():
+                raise ValueError
+            with package.merge_files(home, files):
+                self.store.agents[a.id] = a
+                if u is not None and self.assistant_of(u.id) is None:  # 第一个 Agent 默认是助理
+                    u.assistant_id = a.id
+                self.store.save()
+        except (OSError, ValueError) as exc:
+            self.store.agents.pop(a.id, None)
+            if u:
+                u.assistant_id = assistant
+            raise NetworkError("无法创建 Agent，请检查路径、重名和存储空间") from exc
         return a
 
     def update_agent(self, agent_id: str, actor: str | None = None, **fields: Any) -> AgentNode:
@@ -596,6 +609,13 @@ class Network:
             a = self.owned_agent(agent_id, actor)
             if "name" in fields and fields["name"] != a.name and self.store.agent_by_name(fields["name"]):
                 raise NetworkError(f"Agent 名称已存在：{fields['name']}")
+            base = fields.pop("profile_base", None)
+            if base is not None and any(a.profile.get(k, "").replace("\r\n", "\n").replace("\r", "\n") != v
+                                        for k, v in base.items()):
+                raise NetworkError("工作规则已更新，请重新打开卡片后再保存")
+            previous = vars(a).copy()
+            old_profile = a.profile
+            old_device = a.device_runtime
             if "device_runtime" in fields or "harness" in fields:
                 # 运行位置一起改：显式传空 = 改回平台云侧（harness 一并清掉）；只改 harness 时沿用原设备
                 device = fields.pop("device_runtime", a.device_runtime) or None
@@ -639,8 +659,29 @@ class Network:
                     v = _clean_caps(v)
                 elif k not in UPDATABLE_AGENT_FIELDS:
                     raise NetworkError(f"不能修改 {k}")
-                setattr(a, k, v)
-            self.store.save()
+                if k != "profile":
+                    setattr(a, k, v)
+            profile = fields.get("profile")
+            if profile is None:
+                profile = old_profile
+            elif base is not None:
+                profile = {**old_profile, **profile}
+            files = {}
+            if not a.device_runtime and not a.remote:
+                keys = {k for k in package.RULES if profile.get(k, "") != old_profile.get(k, "")
+                        or (old_device and k in profile)}
+                files = package.rule_files(profile, keys)
+            try:
+                if files and (a.id in self._file_errors or actor not in (None, a.owner_id)):
+                    raise ValueError
+                with self._home_lock(a.id), package.merge_files(self.store.root / "agents" / a.id, files):
+                    if profile != old_profile:
+                        a.profile_rev += 1
+                    a.profile = profile
+                    self.store.save()
+            except (OSError, ValueError) as exc:
+                vars(a).update(previous)
+                raise NetworkError("无法保存工作规则，请检查私有目录和权限") from exc
         self.bus.emit("agent.updated", agent=a.to_dict())
         return a
 
@@ -743,29 +784,37 @@ class Network:
                            fields: dict | None = None, overwrite: tuple | list = ()) -> AgentNode | list[str]:
         """未传 fields 时只预览冲突。保存时只合并所选附件和定义字段。"""
         from zipfile import BadZipFile
-        from . import agent_package as package
 
         with self._lock:
             a = self.owned_agent(agent_id, actor)
             if a.owner_id != actor or a.remote or a.device_runtime:
                 raise NetworkError("仅所有者可导入到云端 Agent")
             home = self.store.root / "agents" / a.id
-            source = package.snapshot_path(self.store.root, a.id)
+            self._check(a.id not in self._file_errors, "file")
             with self._home_lock(a.id):
                 try:
                     if fields is None:
-                        return package.conflicts(home, source, files)
+                        return package.conflicts(home, files)
                     if fields.keys() - {"profile", "capabilities", "name", "description"}:
                         raise NetworkError("导入只能更新 Agent 定义和资料")
                     if "profile" in fields:
+                        files = {**files, **package.rule_files(fields["profile"], fields["profile"])}
                         fields["profile"] = {**a.profile, **fields["profile"]}
+                        if fields["profile"] != a.profile:
+                            fields["profile_rev"] = a.profile_rev + 1
                     if "capabilities" in fields:
                         fields["capabilities"] = _clean_caps(fields["capabilities"])
                     if fields.get("name", a.name) != a.name and self.store.agent_by_name(fields["name"]):
                         raise NetworkError("Agent 名称已存在，请取消覆盖名称")
                     meta = {k: fields.get(k, getattr(a, k)) for k in ("name", "description", "capabilities")}
+                    if set(package.conflicts(home, files)) - set(overwrite):
+                        raise ValueError
+                    paths = set(a.package_paths or []) | package.attachments(files).keys()
+                    fields["package_paths"] = sorted(paths)
+                    merged = package.current(home, sorted(paths - files.keys())) | package.attachments(files)
+                    package.unpack(package.export_zip(merged, meta, fields.get("profile", a.profile)), False)
                     previous = {k: getattr(a, k) for k in fields}
-                    with package.merge_files(home, source, files, set(overwrite), meta, fields.get("profile", a.profile)):
+                    with package.merge_files(home, files):
                         try:
                             for key, value in fields.items():
                                 setattr(a, key, value)
@@ -784,18 +833,14 @@ class Network:
     def agent_files(self, agent_id: str, actor: str, source: str = "", path: str = "") -> dict:
         """只有所有者可以浏览。会话和委托还要通过原有的可见性与调用方检查。"""
         from zipfile import BadZipFile
-        from . import agent_files as browser
-        from .agent_package import snapshot_path
 
         with self._lock:
             a = self.visible_agent(agent_id, actor)
             self._check(a.owner_id == actor, "agent")
             root = self.store.root
-            rules = {name: a.profile[key].encode() for key, name in
-                     (("instructions", "AGENTS.md"), ("soul", "SOUL.md")) if a.profile.get(key)}
             notice = ("运行文件保存在外部平台，Matrix 无法读取。" if a.remote else
                       "运行文件保存在你的设备上，Matrix 无法直接读取。" if a.device_runtime else "")
-            options = {"rules": "已保存的规则", "import": "导入资料"}
+            options = {"rules": "已保存的规则"} if notice else {}
             if not notice:
                 options["home"] = "私有目录"
                 # 列来源时枚举全部；打开具体文件时只核对指定会话或委托。
@@ -813,16 +858,21 @@ class Network:
                             and self.can_watch(a, actor, task=task)):
                         options["task:" + task.id] = "委托 · " + task.id
             if not source:
+                if a.id in self._file_errors:
+                    notice = "历史文件迁移失败，请检查目录、链接和旧压缩包后重启。"
+                elif not notice and (root / "agent-packages" / (a.id + ".legacy")).is_dir():
+                    notice = "旧规则与卡片不同，已保留卡片内容。原文件备份在 agent-packages/" + a.id + ".legacy/。"
                 self._check(not path, "file")
                 return {"sources": options, "notice": notice}
             self._check(source in options, "file")
             if source == "rules":
+                rules = package.rule_files(a.profile)
                 if not path:
                     return {"entries": [{"path": name, "size": len(data)} for name, data in rules.items()]}
                 self._check(path in rules, "file")
                 return browser.preview(rules[path])
             lock = self._home_lock(a.id)
-            if source not in ("home", "import"):
+            if source != "home":
                 kind, _, ref = source.partition(":")
                 if kind == "seat":
                     ref += "/" + a.id
@@ -833,11 +883,9 @@ class Network:
                     folder = self.store.task_path(ref)  # 只读，不创建空工作目录
                 unit = self._ckpt_unit(kind, ref)
         try:
-            if source in ("home", "import"):
+            if source == "home":
                 with lock:
-                    if source == "home":
-                        return browser.directory(root, root / "agents" / a.id, path)
-                    return browser.imported(root, snapshot_path(root, a.id), path)
+                    return browser.directory(root, root / "agents" / a.id, path)
             if unit:
                 ck = self.checkpoints.load(unit)
                 files = [f for f in ck.files if browser.allowed(f["path"], True)] if ck else []
@@ -853,19 +901,48 @@ class Network:
         except (OSError, ValueError, KeyError, BadZipFile) as exc:
             raise NetworkError("unknown file") from exc
 
+    def edit_agent_file(self, agent_id: str, actor: str, path: str, original: str, text: str) -> AgentNode:
+        with self._lock:
+            a = self.visible_agent(agent_id, actor)
+            self._check(a.owner_id == actor and not a.remote and not a.device_runtime
+                        and a.id not in self._file_errors, "agent")
+            home = self.store.root / "agents" / a.id
+            previous, revision = a.profile, a.profile_rev
+            with self._home_lock(a.id):
+                try:
+                    data = text.encode()
+                    if "text" not in browser.preview(data):
+                        raise ValueError
+                    if browser.directory(self.store.root, home, path).get("text") != original:
+                        raise NetworkError("文件已变化或不可编辑，请刷新后重试")
+                    key = next((k for k, n in package.RULES.items() if n.casefold() == path.casefold()), None)
+                    if key and (path != package.RULES[key] or len(text) > 16000):
+                        raise NetworkError("请使用标准规则文件名，规则不能超过 16000 字")
+                    with package.merge_files(home, {path: data}):
+                        if key:
+                            a.profile = {**previous, key: text}
+                            a.profile_rev += 1
+                        self.store.save()
+                except (OSError, ValueError) as exc:
+                    a.profile, a.profile_rev = previous, revision
+                    raise NetworkError("无法保存，请检查路径、文本格式和大小") from exc
+        self.bus.emit("agent.updated", agent=a.to_dict())
+        return a
+
     def export_agent(self, agent_id: str, actor: str) -> bytes:
-        from .agent_package import export_zip, snapshot_path
         with self._lock:
             a = self.owned_agent(agent_id, actor)
             if a.owner_id != actor:
                 raise NetworkError("只有所有者可以导出 Agent")
             meta = {"name": a.name, "description": a.description, "capabilities": list(a.capabilities)}
-            profile = dict(a.profile)
-            source = snapshot_path(self.store.root, a.id)
             try:
-                return export_zip(source, meta, profile)
+                with self._home_lock(a.id):
+                    self._check(a.id not in self._file_errors, "file")
+                    home = self.store.root / "agents" / a.id
+                    files = {} if a.remote or a.device_runtime else package.current(home, a.package_paths or [])
+                    return package.export_zip(files, meta, a.profile)
             except (OSError, ValueError) as exc:
-                raise NetworkError("导出失败，请检查资料快照和包大小") from exc
+                raise NetworkError("导出失败，请检查私有目录和包大小") from exc
 
     def delete_agent(self, agent_id: str, actor: str | None = None) -> None:
         with self._lock:
@@ -891,8 +968,9 @@ class Network:
                     d.status, d.decided_at = "discarded", time.time()
             self.store.default_assistants()  # 删掉的是助理：改用最早的另一个
             self.store.save()
-        from .agent_package import snapshot_path
-        snapshot_path(self.store.root, agent_id).unlink(missing_ok=True)
+        archive = browser.checked(self.store.root, package.snapshot_path(self.store.root, agent_id))
+        archive.unlink(missing_ok=True)
+        shutil.rmtree(archive.with_suffix(".legacy"), ignore_errors=True)
         shutil.rmtree(self.store.agent_dir(agent_id), ignore_errors=True)  # 私有目录随 Agent 删除
         self.vault.delete(self._remote_vault(agent_id))  # 外部平台的 API Key 随 Agent 删除
         self.bus.emit("agent.deleted", agent_id=agent_id)
@@ -8470,6 +8548,10 @@ class Network:
     def _run(self, ctx: ExecContext, agent: AgentNode, prompt: str, workdir: Path, holder: Seat | Task,
              timeout_s: float | None, mount_home: bool = True, hide: set[str] | frozenset[str] = frozenset()) -> RunResult:
         """跑一轮；可恢复的运行时错误（如工具参数 JSON 损坏）用同一个会话自动续接一次。"""
+        with self._lock:
+            revision = agent.profile_rev
+            if holder.dsh_session_id and holder.profile_seen != revision:
+                prompt = profile_update(agent) + "\n\n" + prompt
         others, hidden = self._ledger_for(ctx)
         if others or hidden:  # 工作台账：同时在做的其他工作（联合项目里不列出别处的细节）
             prompt = f"{prompt}\n\n{format_ledger(others, hidden)}"
@@ -8534,6 +8616,7 @@ class Network:
                 res2.tool_calls = res.tool_calls + res2.tool_calls
                 res = res2
             if res.ok:
+                holder.profile_seen = revision
                 holder.abilities_seen = abilities_key
                 holder.hooks_seen = hooks_key or holder.hooks_seen
         finally:
@@ -8618,7 +8701,8 @@ class Network:
         others = self._others(ctx, agent)
         with self._home_lock(agent.id):
             r = homedir.sync_back(self.agent_home(agent.id), workdir / HOME_DIR, before, ctx.id,
-                                  frozen=(flow.SKILLS_PREFIX,) if others else ())
+                                  frozen=(flow.SKILLS_PREFIX,) if others else (),
+                                  protected=frozenset(n.casefold() for n in package.RULES.values()))
             if r.written or r.deleted:
                 path = self._flow_path(agent.id)
                 flow.save(path, flow.relabel(flow.load(path), r.written, r.deleted, self._venue(ctx), ctx.sources,

@@ -26,6 +26,7 @@ def test_documented_request_fields_cover_the_models():
                                                              text, re.M | re.S)}
     skip = {"model", "device_runtime", "harness", "skills", "connections", "subscriptions", "join"}
     cases = {
+        "PUT /api/agents/{agent_id}/files": server.AgentFileEdit,
         "POST /api/agents": server.AgentIn, "PATCH /api/agents/{agent_id}": server.AgentPatch,
         "POST /api/projects": server.ProjectIn, "PATCH /api/projects/{project_id}": server.ProjectPatch,
         "POST /api/projects/{project_id}/members": server.MemberIn,

@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import ntpath
+import shutil
 import stat
 import unicodedata
 import zipfile
@@ -10,11 +11,48 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import agent_files as browser
+
 LIMIT = 20_000_000
 COUNT = 1000
 DEFINITIONS = {"agent.json", "soul.md", "agents.md"}
 KNOWN = {"agent.json": "配置", "soul.md": "角色", "agents.md": "工作规范", "memory.md": "初始记忆",
          "mcp.json": "MCP", ".mcp.json": "MCP", "requirements.txt": "Python 依赖", "package.json": "Node.js 依赖"}
+
+
+class AmbiguousRoot(ValueError):
+    """有多个独立定义目录，需用户选择其中之一。"""
+
+
+def content_root(paths: list[tuple[list[str], bytes]], folder: str | None, legacy: bool) -> list[str]:
+    """只沿所有文件共有的目录链查找定义。不得把单独的 skills/ 当作包装层。"""
+    if not paths:
+        return []
+    common = paths[0][0][:-1]
+    for parts, _ in paths:
+        while common and parts[:len(common)] != common:
+            common.pop()
+    if folder is not None and (not common or common[0] != folder):
+        raise ValueError
+    start = int(folder is not None)
+    candidates = set()
+    for parts, _ in paths:
+        if parts[-1].casefold() not in DEFINITIONS:
+            continue
+        parents = parts[start:-1]
+        if any(p.casefold() in {"skills", ".git", ".ssh", ".aws", ".gnupg"} for p in parents):
+            continue
+        if len(parts) - 1 == len(common):
+            return common
+        candidates.add(tuple(parents))
+    # 定义下方的同名文档属于内部资料，不构成另一个候选根。
+    roots = [p for p in candidates if not any(p[:i] in candidates for i in range(len(p)))]
+    if len(roots) > 1:
+        raise AmbiguousRoot
+    # 旧版 files 请求没有浏览器选择目录字段。保留其单层目录约定。
+    if legacy and common and common[0].casefold() != "skills":
+        return common[:1]
+    return common[:start]
 
 
 def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
@@ -52,11 +90,15 @@ def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
             raise ValueError
         if parts[0] != "__MACOSX" and parts[-1] != ".DS_Store":
             paths.append((parts, data))
-    root = paths[0][0][0] if paths and all(len(p) > 1 and p[0] == paths[0][0][0] for p, _ in paths) else ""
+    folder = payload.get("folderRoot")
+    if folder is not None and ("zip" in payload or not isinstance(folder, str) or not folder):
+        raise ValueError
+    prefix = content_root(paths, folder, "files" in payload and "zip" not in payload and folder is None)
+    root = prefix[-1] if prefix else ""
     files, recognized, excluded = {}, {}, []
     seen, dirs = set(), set()
     for parts, data in paths:
-        name = "/".join(parts[1:] if root else parts)
+        name = "/".join(parts[len(prefix):])
         key = unicodedata.normalize("NFC", name).casefold()
         bits = key.split("/")
         parents = {"/".join(bits[:i]) for i in range(1, len(bits))}
@@ -65,7 +107,7 @@ def unpack(raw: bytes, is_json: bool) -> tuple[dict, dict[str, bytes], dict]:
         seen.add(key)
         dirs.update(parents)
         leaf = bits[-1]
-        if ((set(bits) | {root.casefold()}) & {".git", ".ssh", ".aws", ".gnupg"} or leaf.startswith(".env")
+        if ((set(bits) | {p.casefold() for p in prefix}) & {".git", ".ssh", ".aws", ".gnupg"} or leaf.startswith(".env")
                 or leaf in {"id_rsa", "id_ed25519", "credentials.json", ".npmrc", ".netrc"}
                 or leaf.endswith((".pem", ".key", ".p12", ".pfx"))):
             excluded.append(name)
@@ -97,9 +139,9 @@ def definition(files: dict[str, bytes], root: str) -> dict:
     top = {k.lower(): v for k, v in files.items() if "/" not in k}
 
     def read(key):
-        return top.get(key, b"").decode("utf-8-sig").strip()
+        return top.get(key, b"").decode("utf-8-sig")
 
-    meta = json.loads(read("agent.json") or "{}")
+    meta = json.loads(read("agent.json").strip() or "{}")
     if not isinstance(meta, dict):
         raise ValueError
     soul = read("soul.md") or meta.get("soul", "")
@@ -122,38 +164,48 @@ def install(home: Path, files: dict[str, bytes]) -> None:
             f.write(data)
 
 
-
 def snapshot_path(root: Path, agent_id: str) -> Path:
     return root / "agent-packages" / (agent_id + ".zip")
 
 
-def save_source(path: Path, files: dict[str, bytes]) -> None:
-    """仅保存导入时的附带文件，隔离运行时写回的私有内容。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("xb") as target:
-        try:
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-                for name, data in files.items():
-                    if name.lower() not in DEFINITIONS:
-                        archive.writestr(name, data)
-        except OSError:
-            target.close()
-            path.unlink(missing_ok=True)
-            raise
+RULES = {"soul": "SOUL.md", "instructions": "AGENTS.md"}
 
 
-def export_zip(source: Path, meta: dict, profile: dict[str, str]) -> bytes:
+def rule_files(profile: dict, keys=None) -> dict[str, bytes]:
+    return {name: profile.get(key, "").encode() for key, name in RULES.items()
+            if (key in keys if keys is not None else profile.get(key))}
+
+
+def target(home: Path, name: str) -> Path:
+    if not browser.allowed(name):
+        raise ValueError
+    path = browser.checked(home.parent.parent, home / name)
+    if path.exists() and not browser.regular(path):
+        raise ValueError
+    return path
+
+
+def current(home: Path, paths: list[str]) -> dict[str, bytes]:
     files = {}
-    if source.exists():
-        with zipfile.ZipFile(source) as archive:
-            files = {name: archive.read(name) for name in archive.namelist()}
+    remaining = LIMIT
+    for name in paths:
+        file = target(home, name)
+        if file.exists():
+            data = browser.read_bytes(home.parent.parent, file, remaining)
+            if data is None:
+                raise ValueError
+            files[name] = data
+            remaining -= len(data)
+    return files
+
+
+def export_zip(files: dict[str, bytes], meta: dict, profile: dict[str, str]) -> bytes:
+    files = dict(files)
     for key in ("watches", "does", "reports"):
         if profile.get(key):
             meta[key] = profile[key]
     files["agent.json"] = json.dumps(meta, ensure_ascii=False, indent=2).encode()
-    for key, name in (("soul", "SOUL.md"), ("instructions", "AGENTS.md")):
-        if profile.get(key):
-            files[name] = profile[key].encode()
+    files.update(rule_files(profile))
     if len(files) > COUNT or sum(map(len, files.values())) > LIMIT:
         raise ValueError("导出包超过导入上限")
     buf = io.BytesIO()
@@ -164,49 +216,25 @@ def export_zip(source: Path, meta: dict, profile: dict[str, str]) -> bytes:
         raise ValueError("压缩后超过导入上限")
     return buf.getvalue()
 
+
 def attachments(files: dict[str, bytes]) -> dict[str, bytes]:
     return {k: v for k, v in files.items() if k.lower() not in DEFINITIONS}
 
 
-def conflicts(home: Path, source: Path, files: dict[str, bytes]) -> list[str]:
-    """只比较包内路径，不公开私有内容。"""
-    if any(p.is_symlink() or p.is_junction() for p in (home.parent, home, source.parent, source)):
-        raise ValueError
-    existing = set()
-    if source.exists():
-        with zipfile.ZipFile(source) as archive:
-            existing.update(archive.namelist())
-    result = []
-    for name in attachments(files):
-        path = home
-        for part in name.split("/"):
-            path = path / part
-            if path.is_symlink() or path.is_junction():
-                raise ValueError
-        if path.exists() or name in existing:
-            result.append(name)
-    return result
+def conflicts(home: Path, files: dict[str, bytes]) -> list[str]:
+    return [name for name in attachments(files) if target(home, name).exists()]
 
 
 @contextmanager
-def merge_files(home: Path, source: Path, files: dict[str, bytes], overwrite: set[str], meta: dict, profile: dict):
-    """暂存附件与快照，状态保存失败时逆序还原。"""
-    if set(conflicts(home, source, files)) - overwrite:
-        raise ValueError
-    merged = {}
-    if source.exists():
-        with zipfile.ZipFile(source) as archive:
-            merged = {k: archive.read(k) for k in archive.namelist()}
-    merged.update(files)
-    with TemporaryDirectory(dir=source.parent.parent, ignore_cleanup_errors=True) as tmp:
+def merge_files(home: Path, files: dict[str, bytes]):
+    """只替换提交的文件，保存失败时逆序还原。"""
+    if not files:
+        yield
+        return
+    with TemporaryDirectory(dir=home.parent.parent, ignore_cleanup_errors=True) as tmp:
         stage = Path(tmp)
+        targets = [(stage / "files" / k, target(home, k)) for k in files]
         install(stage / "files", files)
-        snapshot = stage / "source.zip"
-        save_source(snapshot, merged)
-        # 确保合并后仍可重新导入。
-        unpack(export_zip(snapshot, meta, profile), False)
-        targets = [(stage / "files" / k, home / k) for k in files]
-        targets.append((snapshot, source))
         with ExitStack() as undo:
             for i, (new, dest) in enumerate(targets):
                 missing = []
@@ -227,3 +255,52 @@ def merge_files(home: Path, source: Path, files: dict[str, bytes], overwrite: se
                 undo.callback(dest.unlink)
             yield
             undo.pop_all()
+
+
+def migrate(root: Path, agent) -> bool:
+    """旧规则以卡片为准，差异原件备份到挂载范围外。旧 ZIP 只补缺。"""
+    if agent.remote or agent.device_runtime:
+        return False
+    home = root / "agents" / agent.id
+    if agent.package_paths is not None:
+        # 重启时从持久目录重建提示词缓存。
+        profile = dict(agent.profile)
+        for key, name in RULES.items():
+            file = target(home, name)
+            if file.exists():
+                value = browser.read_text(root, file).get("text")
+                if value is None or len(value) > 16000:
+                    raise ValueError
+                profile[key] = value
+        agent.profile = profile
+        return False
+    source = browser.checked(root, snapshot_path(root, agent.id))
+    old = {}
+    if source.exists():
+        if not browser.regular(source):
+            raise ValueError
+        with zipfile.ZipFile(source) as archive:
+            if len(archive.filelist) > COUNT or sum(i.file_size for i in archive.filelist) > LIMIT:
+                raise ValueError
+            old = {n: archive.read(n) for n in archive.namelist() if browser.allowed(n)}
+    changes = {n: data for n, data in attachments(old).items() if not target(home, n).exists()}
+    for key, name in RULES.items():
+        file = target(home, name)
+        if not file.exists():
+            if agent.profile.get(key):
+                changes[name] = agent.profile[key].encode()
+            continue
+        # 无对应卡片字段时也不能把运行文件自动提升为全局指令。
+        value = agent.profile.get(key, "")
+        if browser.read_bytes(root, file, browser.MAX_TEXT) != value.encode():
+            backup = browser.checked(root, source.with_suffix(".legacy") / name)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():
+                with file.open("rb") as src, backup.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            elif not browser.regular(backup) or backup.read_bytes() != file.read_bytes():
+                raise ValueError
+            changes[name] = value.encode()
+    with merge_files(home, changes):
+        agent.package_paths = sorted(attachments(old))
+    return True
